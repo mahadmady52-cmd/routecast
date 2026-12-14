@@ -63,6 +63,23 @@ def experiment():
     return jsonify(alg.experiment(d["topology"], d["change"]))
 
 
+@app.post("/api/generate")
+def generate():
+    d = _body()
+    return jsonify(alg.random_topology(int(d.get("n", 8)), d.get("extra"), int(d.get("max_cost", 5)), d.get("seed")))
+
+
+@app.post("/api/scaling")
+def scaling():
+    d = _body()
+    sizes = [int(x) for x in d["sizes"]]
+    for n in sizes:
+        if not 2 <= n <= alg.MAX_ROUTERS:
+            raise ValueError(f"Network sizes must be between 2 and {alg.MAX_ROUTERS}")
+    return jsonify(alg.scaling_experiment(sizes, int(d.get("trials", 10)), d.get("failure", "redundant"),
+                                          int(d.get("max_cost", 3)), int(d.get("seed", 1))))
+
+
 @app.post("/api/path")
 def path():
     d = _body()

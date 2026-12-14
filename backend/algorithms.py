@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import copy
 import heapq
+import math
+import random
 
 INF = 32  # "infinity": any route this costly is unreachable (RIP uses 16; 32 leaves room for weighted links)
 DV_MODES = ("none", "split", "poison")  # no split horizon / split horizon / poison reverse
@@ -355,6 +357,147 @@ def _matches_truth(tables, truth) -> bool:
             if e["cost"] != expected:
                 return False
     return True
+
+
+# --------------------------------------------------------------------------- #
+# Random topologies and scaling experiments
+# --------------------------------------------------------------------------- #
+MAX_ROUTERS = 30
+
+
+def _router_name(i: int) -> str:
+    return chr(65 + i) if i < 26 else f"R{i + 1}"
+
+
+def random_topology(n: int, extra_edges: int | None = None, max_cost: int = 5,
+                    seed: int | None = None) -> dict:
+    """Random *connected* topology: a random spanning tree plus `extra_edges` more links.
+
+    Also returns circular x/y positions so the UI can draw it straight away.
+    """
+    if not isinstance(n, int) or not 2 <= n <= MAX_ROUTERS:
+        raise ValueError(f"Number of routers must be between 2 and {MAX_ROUTERS}")
+    if not isinstance(max_cost, int) or not 1 <= max_cost < INF:
+        raise ValueError(f"Max cost must be between 1 and {INF - 1}")
+    rng = random.Random(seed)
+    nodes = [_router_name(i) for i in range(n)]
+    pairs = set()
+    edges = []
+
+    def add(a, b):
+        pairs.add(frozenset((a, b)))
+        edges.append({"source": a, "target": b, "cost": rng.randint(1, max_cost)})
+
+    for i in range(1, n):                       # spanning tree: attach each node to an earlier one
+        add(nodes[rng.randrange(i)], nodes[i])
+    if extra_edges is None:
+        extra_edges = n // 2
+    possible = n * (n - 1) // 2 - len(pairs)
+    for _ in range(min(max(extra_edges, 0), possible)):
+        while True:
+            a, b = rng.sample(nodes, 2)
+            if frozenset((a, b)) not in pairs:
+                add(a, b)
+                break
+
+    radius = 60 + 14 * n
+    positions = {nd: [round(radius * math.cos(2 * math.pi * i / n)), round(radius * math.sin(2 * math.pi * i / n))]
+                 for i, nd in enumerate(nodes)}
+    return {"topology": {"nodes": nodes, "edges": edges}, "positions": positions}
+
+
+def _bfs_reach(adj, start, skip_edge=None):
+    seen, stack = {start}, [start]
+    while stack:
+        u = stack.pop()
+        for v in adj[u]:
+            if skip_edge and {u, v} == set(skip_edge):
+                continue
+            if v not in seen:
+                seen.add(v)
+                stack.append(v)
+    return seen
+
+
+def hop_diameter(topology: dict) -> int:
+    """Longest shortest path measured in hops (ignores link costs)."""
+    adj = build_adj(topology)
+    best = 0
+    for s in adj:
+        dist, frontier = {s: 0}, [s]
+        while frontier:
+            nxt = []
+            for u in frontier:
+                for v in adj[u]:
+                    if v not in dist:
+                        dist[v] = dist[u] + 1
+                        nxt.append(v)
+            frontier = nxt
+        best = max(best, max(dist.values()))
+    return best
+
+
+def _failure_candidates(topology: dict, kind: str) -> list[dict]:
+    """Links whose failure keeps the network connected ('redundant') or splits it ('bridge')."""
+    adj = build_adj(topology)
+    start = topology["nodes"][0]
+    out = []
+    for e in topology["edges"]:
+        still_connected = len(_bfs_reach(adj, start, (e["source"], e["target"]))) == len(adj)
+        if still_connected == (kind == "redundant"):
+            out.append(e)
+    return out
+
+
+def scaling_experiment(sizes: list[int], trials: int = 10, failure: str = "redundant",
+                       max_cost: int = 3, seed: int = 1) -> dict:
+    """How do convergence and failure recovery change as the network grows?
+
+    For each size: build `trials` random connected networks, converge distance-vector,
+    break one link, and measure rounds to re-converge in each loop-prevention mode.
+    """
+    if failure not in ("redundant", "bridge"):
+        raise ValueError("failure must be 'redundant' or 'bridge'")
+    if not sizes or len(sizes) > 8:
+        raise ValueError("Give between 1 and 8 network sizes")
+    if not isinstance(trials, int) or not 1 <= trials <= 20:
+        raise ValueError("Trials must be between 1 and 20")
+    rows = []
+    for n in sizes:
+        diam, init = [], []
+        recov = {m: [] for m in DV_MODES}
+        updates = {m: [] for m in DV_MODES}
+        cti = {m: 0 for m in DV_MODES}
+        used = 0
+        for t in range(trials):
+            topo = random_topology(n, extra_edges=n // 2 if failure == "redundant" else n // 4, max_cost=max_cost,
+                                   seed=seed * 1_000_003 + n * 1009 + t)["topology"]
+            cands = _failure_candidates(topo, failure)
+            if not cands:
+                continue
+            rng = random.Random(seed + n * 31 + t)
+            e = rng.choice(cands)
+            change = {"type": "remove_edge", "source": e["source"], "target": e["target"]}
+            used += 1
+            diam.append(hop_diameter(topo))
+            init.append(dv_run(topo, "none")["rounds_to_converge"])
+            for m in DV_MODES:
+                run = dv_failure(topo, change, m)["after"]["run"]
+                recov[m].append(run["rounds_to_converge"] if run["converged"] else run["total_rounds"])
+                updates[m].append(run["total_updates"])
+                cti[m] += 1 if run["count_to_infinity"] else 0
+
+        def avg(xs):
+            return round(sum(xs) / len(xs), 2) if xs else None
+
+        rows.append({
+            "n": n, "trials_used": used,
+            "avg_diameter": avg(diam), "avg_initial_rounds": avg(init),
+            "recovery_rounds": {m: avg(recov[m]) for m in DV_MODES},
+            "recovery_updates": {m: avg(updates[m]) for m in DV_MODES},
+            "count_to_infinity_rate": {m: round(cti[m] / used, 2) if used else None for m in DV_MODES},
+        })
+    return {"failure": failure, "trials": trials, "max_cost": max_cost, "rows": rows}
 
 
 # --------------------------------------------------------------------------- #

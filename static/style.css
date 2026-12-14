@@ -61,4 +61,18 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
   .tabs{margin-left:0}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+.inline{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:12px;flex:1}
+.inline input{width:100%}
+input[type=text]{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 8px;font:inherit}
+#genBtn{width:100%;margin-top:8px}
+#ctl-exp .primary{margin-top:4px}
+#expPanel{flex:1;overflow:auto;padding:18px 22px;background:var(--bg)}
+#expPanel h2{margin-top:0}
+#expChart{width:100%;max-width:760px;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
+#expTable{max-width:760px;margin-top:14px}
+#expTable th{font-size:11px}
 [hidden]{display:none!important}
+.layout.exp{grid-template-columns:260px minmax(0,1fr)}
+.btnrow+.btnrow{margin-top:6px}
+.btnrow+h2{margin-top:22px}

@@ -13,6 +13,7 @@
     <button class="tab active" data-mode="dijkstra" role="tab">Link-state · Dijkstra</button>
     <button class="tab" data-mode="dv" role="tab">Distance vector</button>
     <button class="tab" data-mode="lab" role="tab">Failure lab</button>
+    <button class="tab" data-mode="exp" role="tab">Experiments</button>
   </nav>
 </header>
 
@@ -29,6 +30,17 @@
         <button id="editSel">Edit cost</button>
         <button id="delSel" class="danger">Delete</button>
       </div>
+      <div class="btnrow">
+        <button id="saveJson">Save JSON</button>
+        <button id="loadJson">Load JSON</button>
+        <input type="file" id="fileIn" accept="application/json,.json" hidden>
+      </div>
+      <h2>Random network</h2>
+      <div class="btnrow">
+        <label class="inline">Routers <input id="genN" type="number" min="2" max="30" value="8"></label>
+        <label class="inline">Max cost <input id="genC" type="number" min="1" max="31" value="5"></label>
+      </div>
+      <button id="genBtn">Generate</button>
       <p class="hint" id="editHint">Drag routers to arrange them. Select a link to edit its cost; costs must be whole numbers below the infinity value (<span id="infTxt">32</span>), which means unreachable.</p>
     </section>
 
@@ -72,11 +84,35 @@
       <button id="labRun" class="primary">Simulate event</button>
     </section>
 
+    <section id="ctl-exp" class="ctl" hidden>
+      <h2>Experiments</h2>
+      <label class="field">Network sizes (routers, comma-separated)
+        <input id="expSizes" type="text" value="4, 8, 12, 16, 20, 30"></label>
+      <label class="field">Random networks per size <input id="expTrials" type="number" min="1" max="20" value="10"></label>
+      <label class="field">Max link cost <input id="expCost" type="number" min="1" max="5" value="3"></label>
+      <label class="field">Link that fails
+        <select id="expFail">
+          <option value="redundant">One with a backup path</option>
+          <option value="bridge">One that splits the network</option>
+        </select></label>
+      <button id="expRun" class="primary">Run experiment</button>
+      <p class="hint">Each trial builds a random connected network, lets distance-vector converge, breaks one link, and counts the rounds needed to recover. Takes a few seconds.</p>
+    </section>
+
     <p class="error" id="error" role="alert" hidden></p>
   </aside>
 
   <section class="stage">
     <div id="graph" aria-label="Network topology"></div>
+    <div id="expPanel" hidden>
+      <h2>Rounds to converge vs network size</h2>
+      <svg id="expChart" viewBox="0 0 640 300" role="img" aria-label="Average rounds versus number of routers"></svg>
+      <p class="narr" id="expTakeaway"></p>
+      <table id="expTable"><thead><tr>
+        <th>Routers</th><th>Avg diameter (hops)</th><th>Initial rounds</th>
+        <th>Recovery: no prevention</th><th>Split horizon</th><th>Poison reverse</th><th>Count-to-∞ (none / split)</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
     <div class="legend" id="legend"></div>
     <div class="stepper" id="stepper" hidden>
       <button id="stFirst" title="First">⏮</button>

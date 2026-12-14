@@ -144,6 +144,111 @@
     if (!silent) $('narrationText').textContent = 'Topology changed — run the simulation again.';
   }
 
+
+  /* ---------------------------------------------------------------- generate / save / load */
+  function setTopology(topo, positions) {
+    stop(); invalidate(true);
+    S.nodes.clear(); S.edges.clear();
+    S.nodes.add(topo.nodes.map((id, i) => {
+      const p = positions && positions[id];
+      return p ? { id, label: id, x: p[0], y: p[1] } : { id, label: id, x: 160 * Math.cos(2 * Math.PI * i / topo.nodes.length), y: 160 * Math.sin(2 * Math.PI * i / topo.nodes.length) };
+    }));
+    S.edges.add(topo.edges.map((e) => ({ id: key(e.source, e.target), from: e.source, to: e.target, cost: e.cost, label: String(e.cost) })));
+    refreshSelects();
+    S.net.fit({ animation: false });
+  }
+
+  async function generate() {
+    const n = parseInt($('genN').value, 10), mc = parseInt($('genC').value, 10);
+    const r = await api('/api/generate', { n, max_cost: mc });
+    setTopology(r.topology, r.positions);
+    $('narrationText').textContent = `Generated a random connected network with ${n} routers and ${r.topology.edges.length} links.`;
+  }
+
+  function saveJson() {
+    const pos = S.net.getPositions();
+    const data = {
+      app: 'routecast', version: 1,
+      nodes: S.nodes.getIds().map((id) => ({ id, x: Math.round(pos[id].x), y: Math.round(pos[id].y) })),
+      edges: S.edges.get().map((e) => ({ source: e.from, target: e.to, cost: e.cost })),
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a'); a.href = url; a.download = 'routecast-topology.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function parseSaved(text) {
+    let d; try { d = JSON.parse(text); } catch { throw new Error('That file is not valid JSON.'); }
+    if (!d || !Array.isArray(d.nodes) || !Array.isArray(d.edges)) throw new Error('Not a ROUTECAST topology file (needs "nodes" and "edges").');
+    if (d.nodes.length < 1 || d.nodes.length > 40) throw new Error('A topology needs between 1 and 40 routers.');
+    const ids = d.nodes.map((n) => (typeof n === 'string' ? n : n && n.id));
+    if (ids.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_]{1,8}$/.test(id))) throw new Error('Router names must be 1–8 letters, digits or underscores.');
+    if (new Set(ids).size !== ids.length) throw new Error('Duplicate router names.');
+    const seen = new Set();
+    d.edges.forEach((e) => {
+      if (!e || !ids.includes(e.source) || !ids.includes(e.target) || e.source === e.target) throw new Error('A link refers to an unknown router.');
+      if (!Number.isInteger(e.cost) || e.cost < 1 || e.cost >= S.INF) throw new Error(`Link costs must be whole numbers from 1 to ${S.INF - 1}.`);
+      const k = key(e.source, e.target); if (seen.has(k)) throw new Error('Duplicate link ' + e.source + '–' + e.target + '.'); seen.add(k);
+    });
+    const positions = {};
+    d.nodes.forEach((n) => { if (n && typeof n === 'object' && Number.isFinite(n.x) && Number.isFinite(n.y)) positions[n.id] = [n.x, n.y]; });
+    return { topo: { nodes: ids, edges: d.edges.map((e) => ({ source: e.source, target: e.target, cost: e.cost })) }, positions };
+  }
+
+  /* ---------------------------------------------------------------- Experiments */
+  async function runExperiment() {
+    const sizes = $('expSizes').value.split(',').map((s) => parseInt(s.trim(), 10));
+    if (sizes.some((n) => !Number.isInteger(n) || n < 2 || n > 30) || sizes.length < 1 || sizes.length > 8) throw new Error('Sizes must be 1–8 whole numbers between 2 and 30, e.g. 4, 8, 12.');
+    $('expRun').disabled = true; $('expRun').textContent = 'Running…';
+    try {
+      const r = await api('/api/scaling', { sizes, trials: parseInt($('expTrials').value, 10), failure: $('expFail').value, max_cost: parseInt($('expCost').value, 10) });
+      showExperiment(r);
+    } finally { $('expRun').disabled = false; $('expRun').textContent = 'Run experiment'; }
+  }
+
+  function showExperiment(r) {
+    const f = (v) => (v == null ? '–' : v);
+    $('expTable').querySelector('tbody').innerHTML = r.rows.map((x) =>
+      `<tr><td>${x.n}</td><td>${f(x.avg_diameter)}</td><td>${f(x.avg_initial_rounds)}</td><td>${f(x.recovery_rounds.none)}</td><td>${f(x.recovery_rounds.split)}</td><td>${f(x.recovery_rounds.poison)}</td>` +
+      `<td>${x.count_to_infinity_rate.none == null ? '–' : Math.round(x.count_to_infinity_rate.none * 100) + '% / ' + Math.round(x.count_to_infinity_rate.split * 100) + '%'}</td></tr>`).join('');
+    const rows = r.rows.filter((x) => x.trials_used > 0);
+    if (!rows.length) {
+      $('expChart').innerHTML = '';
+      $('expTakeaway').textContent = 'No usable networks for that setting (very small networks may have no link of that kind). Try bigger sizes.';
+      return;
+    }
+    const series = [
+      { name: 'diameter (hops)', get: (x) => x.avg_diameter, color: '#8fa0c0', dash: '4 4' },
+      { name: 'initial convergence', get: (x) => x.avg_initial_rounds, color: C.accent },
+      { name: 'recovery: none', get: (x) => x.recovery_rounds.none, color: C.red },
+      { name: 'recovery: split horizon', get: (x) => x.recovery_rounds.split, color: C.amber },
+      { name: 'recovery: poison reverse', get: (x) => x.recovery_rounds.poison, color: C.green },
+    ];
+    const W = 640, H = 300, P = { l: 44, r: 16, t: 34, b: 38 };
+    const xs = rows.map((x) => x.n), minX = Math.min(...xs), maxX = Math.max(...xs);
+    const maxY = Math.max(5, ...series.flatMap((s) => rows.map(s.get)).filter((v) => v != null));
+    const X = (n) => P.l + (maxX === minX ? 0.5 : (n - minX) / (maxX - minX)) * (W - P.l - P.r);
+    const Y = (v) => P.t + (1 - v / maxY) * (H - P.t - P.b);
+    let out = '';
+    for (let i = 0; i <= 4; i++) { const v = Math.round(maxY * i / 4); out += `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#243252"/><text x="${P.l - 6}" y="${Y(v) + 4}" fill="#8fa0c0" font-size="11" text-anchor="end">${v}</text>`; }
+    rows.forEach((x) => { out += `<text x="${X(x.n)}" y="${H - 18}" fill="#8fa0c0" font-size="11" text-anchor="middle">${x.n}</text>`; });
+    out += `<text x="${W / 2}" y="${H - 3}" fill="#8fa0c0" font-size="11" text-anchor="middle">number of routers</text>`;
+    out += `<text x="12" y="${H / 2}" fill="#8fa0c0" font-size="11" text-anchor="middle" transform="rotate(-90 12 ${H / 2})">rounds</text>`;
+    series.forEach((s, i) => {
+      const pts = rows.filter((x) => s.get(x) != null).map((x) => `${X(x.n)},${Y(s.get(x))}`);
+      out += `<polyline fill="none" stroke="${s.color}" stroke-width="2.2" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} points="${pts.join(' ')}"/>`;
+      pts.forEach((p) => { const [px, py] = p.split(','); out += `<circle cx="${px}" cy="${py}" r="3" fill="${s.color}"/>`; });
+      out += `<text x="${P.l + (i % 3) * 190}" y="${i < 3 ? 14 : 28}" fill="${s.color}" font-size="11">● ${s.name}</text>`;
+    });
+    $('expChart').innerHTML = out;
+
+    const big = rows[rows.length - 1], r2 = big.recovery_rounds;
+    const base = `Initial convergence takes about as many rounds as the network's diameter (${big.avg_initial_rounds} rounds for a diameter of ${big.avg_diameter} at ${big.n} routers): information travels one hop per round. `;
+    $('expTakeaway').textContent = base + (r.failure === 'bridge'
+      ? `When the failed link splits the network, plain distance-vector needs ${r2.none} rounds to finish (count-to-infinity up to the infinity value), versus ${r2.split} with split horizon.`
+      : `When the network has a backup path, recovery is fast (${r2.none} rounds with no prevention, ${r2.split} with split horizon) and mostly depends on the network's size, not on the loop-prevention mode.`);
+  }
+
   /* ---------------------------------------------------------------- stepper */
   function setFrames(n, start = 0) {
     S.frames = n; S.frame = Math.min(start, n - 1);
@@ -432,14 +537,19 @@
 
   /* ---------------------------------------------------------------- wiring */
   function setMode(m) {
-    S.mode = m; stop();
+    S.mode = m; stop(); showError('');
     document.querySelectorAll('.tab').forEach((t) => { const on = t.dataset.mode === m; t.classList.toggle('active', on); t.setAttribute('aria-selected', on); });
-    $('ctl-dijkstra').hidden = m !== 'dijkstra'; $('ctl-dv').hidden = m !== 'dv'; $('ctl-lab').hidden = m !== 'lab';
+    $('ctl-dijkstra').hidden = m !== 'dijkstra'; $('ctl-dv').hidden = m !== 'dv'; $('ctl-lab').hidden = m !== 'lab'; $('ctl-exp').hidden = m !== 'exp';
+    const exp = m === 'exp';
+    $('graph').hidden = exp; $('expPanel').hidden = !exp; $('legend').hidden = exp;
+    document.querySelector('.panel.right').hidden = exp; document.querySelector('.layout').classList.toggle('exp', exp);
     invalidate(true);
+    if (!exp) { S.net.setSize('100%', '100%'); S.net.redraw(); }
     $('narrationText').textContent = {
       dijkstra: 'Pick a source router and press Run Dijkstra.',
       dv: 'Choose a loop-prevention mode and press Run to watch tables converge.',
       lab: 'Choose a link or router to break, then simulate how distance-vector recovers.',
+      exp: 'Measure how convergence and recovery scale with network size.',
     }[m];
   }
 
@@ -485,6 +595,17 @@
     }));
     S.net.on('doubleClick', (p) => { if (p.edges.length && !p.nodes.length) { S.net.selectEdges([p.edges[0]]); $('editSel').click(); } });
 
+    $('genBtn').addEventListener('click', () => guarded(generate));
+    $('saveJson').addEventListener('click', saveJson);
+    $('loadJson').addEventListener('click', () => $('fileIn').click());
+    $('fileIn').addEventListener('change', (e) => guarded(async () => {
+      const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+      if (f.size > 1_000_000) throw new Error('That file is too large.');
+      const { topo, positions } = parseSaved(await f.text());
+      setTopology(topo, positions);
+      $('narrationText').textContent = `Loaded ${topo.nodes.length} routers and ${topo.edges.length} links from ${f.name}.`;
+    }));
+    $('expRun').addEventListener('click', () => guarded(runExperiment));
     $('djRun').addEventListener('click', () => guarded(runDijkstra));
     $('dvRun').addEventListener('click', () => guarded(runDV));
     $('labRun').addEventListener('click', () => guarded(runLab));

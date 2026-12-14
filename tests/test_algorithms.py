@@ -121,3 +121,55 @@ def test_node_removal_and_validation():
             assert False, bad
         except ValueError:
             pass
+
+
+def test_random_topology_is_connected_valid_and_seeded():
+    for n in (2, 5, 12, 30):
+        for seed in range(10):
+            r = alg.random_topology(n, max_cost=4, seed=seed)
+            t = r["topology"]
+            adj = alg.build_adj(t)                      # validates costs / duplicates
+            assert len(alg._bfs_reach(adj, t["nodes"][0])) == n
+            assert set(r["positions"]) == set(t["nodes"])
+    assert alg.random_topology(8, seed=3) == alg.random_topology(8, seed=3)
+
+
+def test_random_topology_rejects_bad_input():
+    for kwargs in ({"n": 1}, {"n": 31}, {"n": 5, "max_cost": 0}, {"n": 5, "max_cost": alg.INF}):
+        try:
+            alg.random_topology(**kwargs)
+            assert False, kwargs
+        except ValueError:
+            pass
+
+
+def test_hop_diameter():
+    assert alg.hop_diameter(alg.SAMPLES["line"]["topology"]) == 2
+    assert alg.hop_diameter(alg.SAMPLES["ring"]["topology"]) == 2
+
+
+def test_failure_candidates_split_bridges_from_redundant_links():
+    ring = alg.SAMPLES["ring"]["topology"]
+    assert len(alg._failure_candidates(ring, "redundant")) == 5 and not alg._failure_candidates(ring, "bridge")
+    line = alg.SAMPLES["line"]["topology"]
+    assert len(alg._failure_candidates(line, "bridge")) == 2 and not alg._failure_candidates(line, "redundant")
+
+
+def test_scaling_experiment_shape_and_loop_prevention_win_on_partitions():
+    res = alg.scaling_experiment([4, 8], trials=6, failure="bridge", max_cost=2, seed=7)
+    assert [r["n"] for r in res["rows"]] == [4, 8]
+    for row in res["rows"]:
+        assert row["trials_used"] > 0
+        r = row["recovery_rounds"]
+        assert r["none"] >= r["poison"] and r["none"] >= r["split"]
+    redundant = alg.scaling_experiment([6], trials=5, failure="redundant", seed=2)["rows"][0]
+    assert redundant["recovery_rounds"]["none"] is not None
+
+
+def test_scaling_experiment_validates_input():
+    for kwargs in ({"sizes": []}, {"sizes": [4], "trials": 0}, {"sizes": [4], "failure": "x"}):
+        try:
+            alg.scaling_experiment(**kwargs)
+            assert False, kwargs
+        except ValueError:
+            pass
