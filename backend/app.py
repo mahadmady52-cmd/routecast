@@ -1,0 +1,73 @@
+"""ROUTECAST Flask API + static file server.  Run:  python backend/app.py"""
+import os
+import sys
+
+from flask import Flask, jsonify, request, send_from_directory
+
+sys.path.insert(0, os.path.dirname(__file__))
+import algorithms as alg  # noqa: E402
+
+ROOT = os.path.join(os.path.dirname(__file__), "..", "static")
+app = Flask(__name__, static_folder=ROOT, static_url_path="")
+
+
+def _body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ValueError("Request body must be JSON")
+    return data
+
+
+@app.errorhandler(ValueError)
+def bad_request(err):
+    return jsonify({"error": str(err)}), 400
+
+
+@app.errorhandler(KeyError)
+def missing_field(err):
+    return jsonify({"error": f"Missing field: {err.args[0]}"}), 400
+
+
+@app.get("/")
+def index():
+    return send_from_directory(ROOT, "index.html")
+
+
+@app.get("/api/samples")
+def samples():
+    return jsonify({"infinity": alg.INF, "samples": alg.SAMPLES})
+
+
+@app.post("/api/dijkstra")
+def dijkstra():
+    d = _body()
+    return jsonify(alg.dijkstra(d["topology"], d["source"]))
+
+
+@app.post("/api/dv/run")
+def dv_run():
+    d = _body()
+    return jsonify(alg.dv_run(d["topology"], d.get("mode", "none"), max_rounds=int(d.get("max_rounds", 60))))
+
+
+@app.post("/api/dv/failure")
+def dv_failure():
+    d = _body()
+    return jsonify(alg.dv_failure(d["topology"], d["change"], d.get("mode", "none"),
+                                  max_rounds=int(d.get("max_rounds", 60))))
+
+
+@app.post("/api/experiment")
+def experiment():
+    d = _body()
+    return jsonify(alg.experiment(d["topology"], d["change"]))
+
+
+@app.post("/api/path")
+def path():
+    d = _body()
+    return jsonify(alg.trace_path(d["tables"], d["source"], d["dest"]))
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", 5000)), debug=True)

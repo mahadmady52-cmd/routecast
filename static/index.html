@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ROUTECAST — Routing Algorithm Simulator</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">◉</span> ROUTECAST <small>routing algorithm simulator &amp; visualizer</small></div>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-mode="dijkstra" role="tab">Link-state · Dijkstra</button>
+    <button class="tab" data-mode="dv" role="tab">Distance vector</button>
+    <button class="tab" data-mode="lab" role="tab">Failure lab</button>
+  </nav>
+</header>
+
+<main class="layout">
+  <aside class="panel left">
+    <section>
+      <h2>Topology</h2>
+      <label class="field">Sample
+        <select id="sample"></select>
+      </label>
+      <div class="btnrow">
+        <button id="addNode">+ Router</button>
+        <button id="addEdge">+ Link</button>
+        <button id="editSel">Edit cost</button>
+        <button id="delSel" class="danger">Delete</button>
+      </div>
+      <p class="hint" id="editHint">Drag routers to arrange them. Select a link to edit its cost; costs must be whole numbers below the infinity value (<span id="infTxt">32</span>), which means unreachable.</p>
+    </section>
+
+    <section id="ctl-dijkstra" class="ctl">
+      <h2>Dijkstra</h2>
+      <label class="field">Source router <select id="djSource"></select></label>
+      <button id="djRun" class="primary">Run Dijkstra</button>
+    </section>
+
+    <section id="ctl-dv" class="ctl" hidden>
+      <h2>Distance vector</h2>
+      <label class="field">Loop prevention
+        <select id="dvMode">
+          <option value="none">None (plain Bellman-Ford)</option>
+          <option value="split">Split horizon</option>
+          <option value="poison">Poison reverse</option>
+        </select>
+      </label>
+      <button id="dvRun" class="primary">Run until converged</button>
+    </section>
+
+    <section id="ctl-lab" class="ctl" hidden>
+      <h2>Failure lab</h2>
+      <label class="field">Event
+        <select id="labType">
+          <option value="remove_edge">Fail a link</option>
+          <option value="set_cost">Change a link's cost</option>
+          <option value="remove_node">Fail a router</option>
+        </select>
+      </label>
+      <label class="field" id="labEdgeWrap">Link <select id="labEdge"></select></label>
+      <label class="field" id="labNodeWrap" hidden>Router <select id="labNode"></select></label>
+      <label class="field" id="labCostWrap" hidden>New cost <input id="labCost" type="number" min="1" max="31" value="10"></label>
+      <label class="field">Animate with
+        <select id="labMode">
+          <option value="none">No loop prevention</option>
+          <option value="split">Split horizon</option>
+          <option value="poison">Poison reverse</option>
+        </select>
+      </label>
+      <button id="labRun" class="primary">Simulate event</button>
+    </section>
+
+    <p class="error" id="error" role="alert" hidden></p>
+  </aside>
+
+  <section class="stage">
+    <div id="graph" aria-label="Network topology"></div>
+    <div class="legend" id="legend"></div>
+    <div class="stepper" id="stepper" hidden>
+      <button id="stFirst" title="First">⏮</button>
+      <button id="stPrev" title="Previous">◀</button>
+      <button id="stPlay" title="Play / pause">▶</button>
+      <button id="stNext" title="Next">▶|</button>
+      <button id="stLast" title="Last">⏭</button>
+      <input id="stRange" type="range" min="0" max="0" value="0">
+      <span id="stLabel">step 0 / 0</span>
+    </div>
+  </section>
+
+  <aside class="panel right">
+    <section id="narration"><h2>What's happening</h2><p id="narrationText" class="narr">Build or pick a topology, then press run.</p></section>
+    <section id="tableWrap" hidden>
+      <h2 id="tableTitle">Routing table</h2>
+      <div class="btnrow" id="routerPick"></div>
+      <table id="table"><thead></thead><tbody></tbody></table>
+    </section>
+    <section id="routeWrap" hidden>
+      <label class="field">Trace route to <select id="routeDest"></select></label>
+      <p id="routeOut" class="route"></p>
+    </section>
+    <section id="labResults" hidden>
+      <h2>Mode comparison</h2>
+      <table id="cmp"><thead><tr><th>Mode</th><th>Rounds</th><th>Updates</th><th>Count-to-∞</th><th>Correct</th></tr></thead><tbody></tbody></table>
+      <p class="hint" id="lsNote"></p>
+      <h2>Cost over time</h2>
+      <div class="btnrow">
+        <select id="chartFrom"></select><span>→</span><select id="chartTo"></select>
+      </div>
+      <svg id="chart" viewBox="0 0 320 150" role="img" aria-label="Route cost over rounds"></svg>
+    </section>
+    <section id="logWrap" hidden>
+      <h2>Log</h2>
+      <ol id="log" class="log"></ol>
+    </section>
+  </aside>
+</main>
+
+<dialog id="costDialog">
+  <form method="dialog" id="costForm">
+    <label class="field"><span id="costDialogTitle">Link cost</span>
+      <input id="costInput" type="number" min="1" max="31" value="1" required autofocus>
+    </label>
+    <div class="btnrow"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></div>
+  </form>
+</dialog>
+
+<script src="vendor/vis-network.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
