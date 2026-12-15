@@ -1,4 +1,5 @@
-/* ROUTECAST front-end. Talks to the Flask API; all algorithm work happens server-side. */
+/* ROUTECAST front-end core. Talks to the Flask API; all algorithm work happens server-side.
+ * Feature modules in static/js/ plug in through window.RC (modes, renderers, events). */
 (() => {
   'use strict';
 
@@ -10,15 +11,62 @@
     node: '#1d2b4a', nodeBorder: '#4b6199', text: '#e6ecf8', edge: '#4b6199',
     amber: '#fbbf24', green: '#4ade80', red: '#f87171', blue: '#60a5fa', accent: '#2dd4bf', panel: '#111a2e',
   };
-  const MODE_COLOR = { none: C.red, split: C.amber, poison: C.green };
-  const MODE_NAME = { none: 'No loop prevention', split: 'Split horizon', poison: 'Poison reverse' };
+  const MODE_COLOR = { none: C.red, split: C.amber, poison: C.green, ls: C.blue };
+  const MODE_NAME = { none: 'No loop prevention', split: 'Split horizon', poison: 'Poison reverse', ls: 'Link-state (OSPF-style)' };
+  const PROTOCOLS = ['ls', 'none', 'split', 'poison'];
+  /** A loss rate (0-1) as a percentage; small non-zero values keep a decimal so they never read as 0%. */
+  const pct = (v) => { const p = v * 100; return (p > 0 && p < 9.95 ? p.toFixed(1) : Math.round(p)) + '%'; };
 
   const S = {
     mode: 'dijkstra', INF: 32, samples: {}, nodes: new vis.DataSet(), edges: new vis.DataSet(), net: null,
     view: null,            // 'dijkstra' | 'dv' | 'lab' once something has been run
     dj: null, dv: null, lab: null,
     frame: 0, frames: 0, timer: null, router: null, pendingEdgeCost: null,
+    labels: {},            // router id -> long name (e.g. city for Topology Zoo networks)
   };
+
+  /* ---------------------------------------------------------------- module plumbing */
+  const listeners = {};
+  const on = (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); };
+  const emit = (ev, ...args) => (listeners[ev] || []).forEach((fn) => fn(...args));
+  const modes = {};        // name -> { panel?: id of a full-width panel, enter?(), leave?() }
+  const renderers = {};    // S.view -> render function for the stepper
+  const frameUnits = { dijkstra: 'step' };
+
+  /* Moving dots drawn on top of the graph: packets in flight. */
+  const flights = [];
+  let flightLoop = null;
+  function animatePackets(list, ms = 700) {
+    const t0 = performance.now();
+    list.slice(0, 120).forEach((p) => flights.push({ ...p, t0, ms: p.ms || ms }));
+    if (!flightLoop && flights.length) {
+      const tick = () => {
+        const now = performance.now();
+        for (let i = flights.length - 1; i >= 0; i--) if (now - flights[i].t0 > flights[i].ms) flights.splice(i, 1);
+        S.net.redraw();
+        flightLoop = flights.length ? requestAnimationFrame(tick) : null;
+      };
+      flightLoop = requestAnimationFrame(tick);
+    }
+  }
+  function drawFlights(ctx) {
+    if (!flights.length) return;
+    const pos = S.net.getPositions(), now = performance.now();
+    flights.forEach((f) => {
+      const a = pos[f.from], b = pos[f.to]; if (!a || !b) return;
+      const k = Math.min(1, Math.max(0, (now - f.t0) / f.ms));
+      const x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k;
+      ctx.beginPath(); ctx.arc(x, y, f.r || 6, 0, 2 * Math.PI);
+      ctx.fillStyle = f.color || C.accent; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = C.panel; ctx.stroke();
+      if (f.label) { ctx.font = '11px ui-monospace, Menlo, monospace'; ctx.fillStyle = C.text; ctx.fillText(f.label, x + 9, y - 8); }
+    });
+  }
+  /** A stable colour per router, so each router's LSAs can be told apart. */
+  function routerColor(id) {
+    let h = 0; for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    return `hsl(${h}, 75%, 62%)`;
+  }
 
   /* ---------------------------------------------------------------- helpers */
   function topology() {
@@ -88,7 +136,7 @@
         },
       },
     });
-    S.net.on('dragEnd', () => {});
+    S.net.on('afterDrawing', drawFlights);
   }
 
   function setAddEdgeButton(on) { $('addEdge').classList.toggle('on', on); }
@@ -97,6 +145,7 @@
     const s = S.samples[k]; if (!s) return;
     stop(); invalidate(true);
     S.nodes.clear(); S.edges.clear();
+    S.labels = {};
     S.nodes.add(s.topology.nodes.map((id) => ({ id, label: id, x: s.positions[id][0], y: s.positions[id][1] })));
     S.edges.add(s.topology.edges.map((e) => ({ id: key(e.source, e.target), from: e.source, to: e.target, cost: e.cost, label: String(e.cost) })));
     refreshSelects();
@@ -127,11 +176,12 @@
 
   function refreshSelects() {
     const ids = S.nodes.getIds().sort();
-    const opts = (list) => list.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    const opts = (list) => list.map((v) => `<option value="${esc(v)}">${esc(v)}${S.labels[v] ? ' (' + esc(S.labels[v]) + ')' : ''}</option>`).join('');
     const keep = (el, html) => { const old = el.value; el.innerHTML = html; if ([...el.options].some((o) => o.value === old)) el.value = old; };
-    keep($('djSource'), opts(ids));
-    keep($('labNode'), opts(ids));
-    keep($('labEdge'), S.edges.get().map((e) => `<option value="${esc(e.id)}">${esc(e.from)} – ${esc(e.to)} (cost ${e.cost})</option>`).join(''));
+    const edgeOpts = S.edges.get().map((e) => `<option value="${esc(e.id)}">${esc(e.from)} – ${esc(e.to)} (cost ${e.cost})</option>`).join('');
+    document.querySelectorAll('select.sel-node').forEach((el) => keep(el, opts(ids)));
+    document.querySelectorAll('select.sel-edge').forEach((el) => keep(el, edgeOpts));
+    emit('selects', ids);
   }
 
   function invalidate(silent) {
@@ -139,20 +189,25 @@
     S.view = null; S.dj = S.dv = S.lab = null; S.router = null;
     $('stepper').hidden = true; $('tableWrap').hidden = true; $('routeWrap').hidden = true;
     $('labResults').hidden = true; $('logWrap').hidden = true; $('legend').innerHTML = '';
+    $('lsdbWrap').hidden = true; $('logTitle').textContent = 'Log';
     paint();
     refreshSelects();
-    if (!silent) $('narrationText').textContent = 'Topology changed — run the simulation again.';
+    emit('invalidate');
+    if (!silent) $('narrationText').textContent = 'Topology changed: run the simulation again.';
   }
 
 
   /* ---------------------------------------------------------------- generate / save / load */
-  function setTopology(topo, positions) {
-    stop(); invalidate(true);
+  function setTopology(topo, positions, labels) {
+    stop();
+    S.labels = labels || {};
     S.nodes.clear(); S.edges.clear();
     S.nodes.add(topo.nodes.map((id, i) => {
       const p = positions && positions[id];
-      return p ? { id, label: id, x: p[0], y: p[1] } : { id, label: id, x: 160 * Math.cos(2 * Math.PI * i / topo.nodes.length), y: 160 * Math.sin(2 * Math.PI * i / topo.nodes.length) };
+      const title = S.labels[id] || undefined;
+      return p ? { id, label: id, title, x: p[0], y: p[1] } : { id, label: id, title, x: 160 * Math.cos(2 * Math.PI * i / topo.nodes.length), y: 160 * Math.sin(2 * Math.PI * i / topo.nodes.length) };
     }));
+    invalidate(true);
     S.edges.add(topo.edges.map((e) => ({ id: key(e.source, e.target), from: e.source, to: e.target, cost: e.cost, label: String(e.cost) })));
     refreshSelects();
     S.net.fit({ animation: false });
@@ -254,6 +309,7 @@
     S.frames = n; S.frame = Math.min(start, n - 1);
     $('stepper').hidden = false;
     $('stRange').max = n - 1;
+    emit('frames', n);
     render();
   }
   function goto(i) { S.frame = Math.max(0, Math.min(S.frames - 1, i)); render(); }
@@ -268,9 +324,12 @@
 
   function render() {
     $('stRange').value = S.frame;
-    $('stLabel').textContent = `${S.view === 'dijkstra' ? 'step' : 'round'} ${S.frame} / ${S.frames - 1}`;
+    const unit = S.view === 'lab' && S.lab && S.lab.mode === 'ls' ? 'tick' : (frameUnits[S.view] || 'round');
+    $('stLabel').textContent = `${unit} ${S.frame} / ${S.frames - 1}`;
     if (S.view === 'dijkstra') renderDijkstra();
     else if (S.view === 'dv' || S.view === 'lab') renderDV();
+    else if (renderers[S.view]) renderers[S.view]();
+    emit('render', S.view, S.frame);
   }
 
   /* ---------------------------------------------------------------- Dijkstra */
@@ -332,7 +391,7 @@
       const rel = st.step.relaxed.map((r) => `${esc(r.node)}: ${fmt(r.old)} → <b>${r.new}</b>`).join(', ');
       $('narrationText').innerHTML = `Settle <b>${esc(st.current)}</b> at distance <b>${st.step.distance}</b>. ` +
         (rel ? `Relaxing its links improves ${rel}.` : 'No neighbour got a shorter distance.') +
-        (k === d.steps.length ? ' <br><br><b>Done</b> — the green edges form the shortest-path tree.' : '');
+        (k === d.steps.length ? ' <br><br><b>Done</b>: the green edges form the shortest-path tree.' : '');
     }
     $('tableTitle').textContent = `Distances from ${d.source}`;
     $('table').querySelector('thead').innerHTML = '<tr><th>Router</th><th>Dist</th><th>Via</th></tr>';
@@ -367,8 +426,11 @@
     setFrames(run.rounds.length, 0);
   }
 
+  /** Routers that exist in the run being shown (a failed router is gone after a lab event). */
+  function runIds() { return S.view === 'lab' ? S.lab.afterTopo.nodes.slice().sort() : S.nodes.getIds().sort(); }
+
   function showDVChrome() {
-    const ids = S.nodes.getIds().sort();
+    const ids = runIds();
     S.router = S.router && ids.includes(S.router) ? S.router : ids[0];
     $('tableWrap').hidden = false; $('routeWrap').hidden = false; $('logWrap').hidden = false;
     $('labResults').hidden = S.view !== 'lab';
@@ -377,11 +439,21 @@
     $('legend').innerHTML = `<span><i style="background:${C.amber}"></i>table changed this round</span><span><i style="background:${C.blue}"></i>route being traced</span><span><i style="background:${C.red}"></i>loop / failure</span>`;
   }
 
-  function activeRun() { return S.view === 'lab' ? S.lab.runs[S.lab.mode].after.run : S.dv.run; }
+  function activeRun() { return S.view === 'lab' ? labRun(S.lab.mode) : S.dv.run; }
+  /** Lab run for a protocol; link-state ticks are reshaped to look like DV rounds. */
+  function labRun(mode) {
+    if (mode !== 'ls') return S.lab.runs[mode].after.run;
+    if (!S.lab.lsRun) {
+      const r = S.lab.exp.link_state.after.run;
+      S.lab.lsRun = { converged: r.converged, rounds_to_converge: r.ticks_to_converge, count_to_infinity: false,
+        rounds: r.ticks.map((t) => ({ round: t.tick, tables: t.tables, changes: t.changes, transmissions: t.transmissions })) };
+    }
+    return S.lab.lsRun;
+  }
   function activeTopo() { return S.view === 'lab' ? S.lab.afterTopo : S.dv.topo; }
 
   function renderDV() {
-    const run = activeRun(), r = run.rounds[S.frame], ids = S.nodes.getIds().sort();
+    const run = activeRun(), r = run.rounds[S.frame], ids = runIds();
     if (!ids.includes(S.router)) S.router = ids[0];
     const tables = r.tables;
     const changedNodes = new Set(r.changes.map((c) => c.node));
@@ -425,16 +497,25 @@
         ? 'These are the <b>converged tables from before the event</b>. The topology has now changed, but nobody has noticed yet except the routers next to the change.'
         : 'Round 0: each router knows only itself and its direct neighbours. Every round, routers swap their whole tables with neighbours and keep the cheapest total.';
     } else if (r.changes.length === 0) {
-      msg = `Round ${S.frame}: <b>nothing changed</b> — ${run.converged ? `the network <b>converged</b> after ${run.rounds_to_converge} round${run.rounds_to_converge === 1 ? '' : 's'}.` : 'stopped at the round limit.'}`;
+      msg = `Round ${S.frame}: <b>nothing changed</b>: ${run.converged ? `the network <b>converged</b> after ${run.rounds_to_converge} round${run.rounds_to_converge === 1 ? '' : 's'}.` : 'stopped at the round limit.'}`;
     } else {
       msg = `Round ${S.frame}: <b>${r.changes.length}</b> table entr${r.changes.length === 1 ? 'y' : 'ies'} changed.`;
     }
     if (last && !run.converged) msg += ' <b>Did not converge</b> within the round limit.';
-    if (S.view === 'lab' && last && run.count_to_infinity) msg += ' <br><br>⚠ Costs climbed round after round — <b>count-to-infinity</b>.';
+    if (S.view === 'lab' && last && run.count_to_infinity) msg += ' <br><br>⚠ Costs climbed round after round: <b>count-to-infinity</b>.';
+    if (S.view === 'lab' && S.lab.mode === 'ls') {
+      msg = msg.replace(/Round /g, 'Tick ').replace(/round(s?)/g, 'tick$1');
+      if (S.frame === 0) msg = 'Tick 0: the routers next to the change notice it, rerun SPF straight away and originate new LSAs. Everyone else still has the old map.';
+      const tx = r.transmissions || [];
+      if (tx.length) {
+        msg += ` <br>${tx.length} LSA${tx.length === 1 ? '' : 's'} crossed a link this tick (${tx.filter((t) => t.result === 'duplicate').length} duplicates ignored).`;
+        if (!S.quietFlights) animatePackets(tx.map((t) => ({ from: t.from, to: t.to, color: routerColor(t.origin), r: t.result === 'new' ? 6 : 4 })), 650);
+      }
+    }
     $('narrationText').innerHTML = msg;
 
     $('log').innerHTML = r.changes.slice(0, 60).map((c) =>
-      `<li class="${c.node === S.router ? 'cur' : ''}">${esc(c.node)} → ${esc(c.dest)}: ${cf(c.old_cost)} via ${c.old_next_hop ?? '–'} ⟶ <b>${cf(c.new_cost)}</b> via ${c.new_next_hop ?? '–'}</li>`).join('') || '<li>no changes</li>';
+      `<li class="${c.node === S.router ? 'cur' : ''}">${esc(c.node)} → ${esc(c.dest)}: ${cf(c.old_cost)} via ${esc(c.old_next_hop ?? '–')} ⟶ <b>${cf(c.new_cost)}</b> via ${esc(c.new_next_hop ?? '–')}</li>`).join('') || '<li>no changes</li>';
 
     if (S.view === 'lab') drawChart();
   }
@@ -458,7 +539,7 @@
       api('/api/experiment', { topology: topo, change }),
       ...modes.map((m) => api('/api/dv/failure', { topology: topo, change, mode: m })),
     ]);
-    S.lab = { change, exp, runs: Object.fromEntries(modes.map((m, i) => [m, runs[i]])), mode: $('labMode').value, afterTopo: runs[0].after.topology, pair: null };
+    S.lab = { change, exp, runs: Object.fromEntries(modes.map((m, i) => [m, runs[i]])), mode: $('labMode').value, afterTopo: runs[0].after.topology, pair: null, topo };
     S.lab.pair = pickPair();
     S.view = 'lab';
     showDVChrome();
@@ -469,14 +550,15 @@
     $('chartFrom').value = S.lab.pair[0]; $('chartTo').value = S.lab.pair[1];
     S.router = S.lab.pair[0]; $('routeDest').value = S.lab.pair[1];
     fillComparison();
-    setFrames(S.lab.runs[S.lab.mode].after.run.rounds.length, 0);
+    emit('labReady', S.lab);
+    setFrames(labRun(S.lab.mode).rounds.length, 0);
   }
 
   /** Choose the (router, destination) pair whose cost moved the most in the worst mode. */
   function pickPair() {
     let best = null, bestScore = -1;
     for (const m of ['none', 'split', 'poison']) {
-      const rounds = S.lab.runs[m].after.run.rounds;
+      const rounds = labRun(m).rounds;
       const ids = Object.keys(rounds[0].tables);
       for (const v of ids) for (const d of ids) {
         if (v === d) continue;
@@ -490,10 +572,17 @@
 
   function fillComparison() {
     const tb = $('cmp').querySelector('tbody');
+    const fmtB = (b) => (b >= 10000 ? (b / 1000).toFixed(1) + 'k' : b);
+    const short = { ls: 'Link-state', none: 'DV none', split: 'DV split', poison: 'DV poison' };
     tb.innerHTML = S.lab.exp.results.map((r) =>
-      `<tr><td>${esc(MODE_NAME[r.mode])}</td><td>${r.converged ? r.rounds_to_converge : '60+'}</td><td>${r.total_updates}</td>` +
-      `<td class="${r.count_to_infinity ? 'bad' : 'good'}">${r.count_to_infinity ? 'yes' : 'no'}</td><td class="${r.correct ? 'good' : 'bad'}">${r.correct ? '✓' : '✗'}</td></tr>`).join('');
-    $('lsNote').textContent = `Link-state comparison: ${S.lab.exp.link_state.note} Convergence: ~1 flood + 1 Dijkstra run.`;
+      `<tr class="${r.protocol === S.lab.mode ? 'sel' : ''}"><td><i class="dot" style="background:${MODE_COLOR[r.protocol]}"></i>${short[r.protocol]}` +
+      `${r.count_to_infinity ? ' <span class="tag bad" title="count-to-infinity">∞</span>' : ''}${r.correct ? '' : ' <span class="tag bad" title="final tables wrong">✗</span>'}</td>` +
+      `<td>${r.converged ? r.time_to_converge : '60+'}</td><td>${r.messages}</td><td>${fmtB(r.bytes)}</td>` +
+      `<td class="${r.traffic.lost ? 'bad' : 'good'}">${pct(r.traffic.loss_rate)}</td></tr>`).join('');
+    const t = S.lab.exp.results[0].traffic;
+    $('lsNote').innerHTML = `Time is in rounds (DV) or ticks (link-state): both are one link traversal. Msgs and bytes are what each protocol put on the wire, using the real ROUTECAST packet sizes. ` +
+      `Lost: share of ${t.sent} data packets (one per routable router pair at every tick 0-${S.lab.exp.window}${t.sampled ? ', sampled' : ''}) that never arrived while the network recovered. ` +
+      `<span class="tag bad">∞</span> = count-to-infinity.`;
   }
 
   /** Visual overlay for the changed link/router in the lab view. */
@@ -514,8 +603,8 @@
     const svg = $('chart'), W = 320, H = 150, P = { l: 30, r: 10, t: 12, b: 24 };
     const [v, d] = [$('chartFrom').value, $('chartTo').value];
     if (v === d) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" fill="#8fa0c0" text-anchor="middle" font-size="11">pick two different routers</text>`; return; }
-    const series = ['none', 'split', 'poison'].map((m) => ({
-      m, pts: S.lab.runs[m].after.run.rounds.map((r) => (r.tables[v] && r.tables[v][d] ? r.tables[v][d].cost : S.INF)),
+    const series = PROTOCOLS.map((m) => ({
+      m, pts: labRun(m).rounds.map((r) => (r.tables[v] && r.tables[v][d] ? r.tables[v][d].cost : S.INF)),
     }));
     const maxX = Math.max(...series.map((s) => s.pts.length - 1), 1);
     const x = (i) => P.l + (i / maxX) * (W - P.l - P.r);
@@ -530,27 +619,35 @@
       out += `<polyline fill="none" stroke="${MODE_COLOR[s.m]}" stroke-width="${active ? 2.5 : 1.5}" opacity="${active ? 1 : .6}" points="${pts.join(' ')}"/>`;
     });
     out += `<line x1="${x(S.frame)}" x2="${x(S.frame)}" y1="${P.t}" y2="${H - P.b}" stroke="#2dd4bf" stroke-dasharray="3 3"/>`;
-    out += ['none', 'split', 'poison'].map((m, i) => `<text x="${P.l + 4 + i * 95}" y="${P.t - 2}" fill="${MODE_COLOR[m]}" font-size="9">● ${m === 'none' ? 'none' : m === 'split' ? 'split horizon' : 'poison rev.'}</text>`).join('');
+    out += PROTOCOLS.map((m, i) => `<text x="${P.l + 4 + i * 70}" y="${P.t - 2}" fill="${MODE_COLOR[m]}" font-size="9">● ${{ ls: 'link-state', none: 'none', split: 'split hor.', poison: 'poison rev.' }[m]}</text>`).join('');
     svg.innerHTML = out;
     svg.setAttribute('aria-label', `Cost of ${v} to ${d} over rounds, for each loop-prevention mode`);
   }
 
   /* ---------------------------------------------------------------- wiring */
   function setMode(m) {
+    const prev = S.mode;
+    if (prev !== m && modes[prev] && modes[prev].leave) modes[prev].leave();
     S.mode = m; stop(); showError('');
     document.querySelectorAll('.tab').forEach((t) => { const on = t.dataset.mode === m; t.classList.toggle('active', on); t.setAttribute('aria-selected', on); });
-    $('ctl-dijkstra').hidden = m !== 'dijkstra'; $('ctl-dv').hidden = m !== 'dv'; $('ctl-lab').hidden = m !== 'lab'; $('ctl-exp').hidden = m !== 'exp';
-    const exp = m === 'exp';
-    $('graph').hidden = exp; $('expPanel').hidden = !exp; $('legend').hidden = exp;
-    document.querySelector('.panel.right').hidden = exp; document.querySelector('.layout').classList.toggle('exp', exp);
+    document.querySelectorAll('.ctl').forEach((el) => { el.hidden = el.id !== 'ctl-' + m; });
+    const panel = modes[m] && modes[m].panel;
+    document.querySelectorAll('.fullpanel').forEach((el) => { el.hidden = el.id !== panel; });
+    $('graph').hidden = !!panel; $('legend').hidden = !!panel;
+    $('topoSection').hidden = m === 'lib';
+    document.querySelector('.panel.right').hidden = !!panel; document.querySelector('.layout').classList.toggle('exp', !!panel);
     invalidate(true);
-    if (!exp) { S.net.setSize('100%', '100%'); S.net.redraw(); }
-    $('narrationText').textContent = {
+    if (!panel) { S.net.setSize('100%', '100%'); S.net.redraw(); }
+    $('narrationText').innerHTML = {
       dijkstra: 'Pick a source router and press Run Dijkstra.',
       dv: 'Choose a loop-prevention mode and press Run to watch tables converge.',
-      lab: 'Choose a link or router to break, then simulate how distance-vector recovers.',
-      exp: 'Measure how convergence and recovery scale with network size.',
-    }[m];
+      ls: 'Pick a scenario and press <b>Flood LSAs</b> to watch link-state advertisements spread hop by hop.',
+      lab: 'Choose a link or router to break, then compare how link-state and the three distance-vector variants recover, and how many packets each one loses.',
+      live: 'Start a live network: every router becomes a real UDP socket running RIP-style or OSPF-style routing in real time.',
+      exp: 'Measure how convergence, overhead and packet loss scale with network size.',
+      lib: '',
+    }[m] || '';
+    if (modes[m] && modes[m].enter) modes[m].enter();
   }
 
   function syncLabForm() {
@@ -605,12 +702,11 @@
       setTopology(topo, positions);
       $('narrationText').textContent = `Loaded ${topo.nodes.length} routers and ${topo.edges.length} links from ${f.name}.`;
     }));
-    $('expRun').addEventListener('click', () => guarded(runExperiment));
     $('djRun').addEventListener('click', () => guarded(runDijkstra));
     $('dvRun').addEventListener('click', () => guarded(runDV));
     $('labRun').addEventListener('click', () => guarded(runLab));
     $('labType').addEventListener('change', syncLabForm);
-    $('labMode').addEventListener('change', () => { if (S.view === 'lab') { S.lab.mode = $('labMode').value; stop(); setFrames(S.lab.runs[S.lab.mode].after.run.rounds.length, 0); } });
+    $('labMode').addEventListener('change', () => { if (S.view === 'lab') { S.lab.mode = $('labMode').value; stop(); fillComparison(); setFrames(labRun(S.lab.mode).rounds.length, 0); } });
     $('dvMode').addEventListener('change', () => { if (S.view === 'dv') guarded(runDV); });
 
     $('stFirst').addEventListener('click', () => { stop(); goto(0); });
@@ -623,7 +719,7 @@
     $('routeDest').addEventListener('change', render);
     $('chartFrom').addEventListener('change', () => { S.router = $('chartFrom').value; render(); });
     $('chartTo').addEventListener('change', () => { $('routeDest').value = $('chartTo').value; render(); });
-    S.net.on('click', (p) => { if (p.nodes.length && (S.view === 'dv' || S.view === 'lab')) { S.router = p.nodes[0]; render(); } });
+    S.net.on('click', (p) => { if (p.nodes.length && (S.view === 'dv' || S.view === 'lab') && runIds().includes(p.nodes[0])) { S.router = p.nodes[0]; render(); } });
     document.addEventListener('keydown', (e) => {
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) || !S.view) return;
       if (e.key === 'ArrowRight') { stop(); goto(S.frame + 1); } else if (e.key === 'ArrowLeft') { stop(); goto(S.frame - 1); } else if (e.key === ' ') { e.preventDefault(); play(); }
@@ -631,6 +727,7 @@
 
     loadSample('classic');
     syncLabForm();
+    emit('ready');
   }
 
   function applySuggested(k) {
@@ -639,5 +736,11 @@
     $('labEdge').value = key(s.suggested_change.source, s.suggested_change.target);
   }
 
-  init().catch((e) => showError('Could not start: ' + e.message));
+  window.RC = {
+    S, C, $, esc, key, api, guarded, showError, on, emit, modes, renderers, frameUnits,
+    topology, setTopology, refreshSelects, invalidate, paint, setFrames, goto, stop, render, setMode,
+    animatePackets, routerColor, tracePath, labRun, MODE_NAME, MODE_COLOR, PROTOCOLS, pct,
+    runScaling: runExperiment, showScaling: showExperiment,
+    start: () => init().catch((e) => showError('Could not start: ' + e.message)),
+  };
 })();
