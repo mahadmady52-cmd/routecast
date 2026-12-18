@@ -1,0 +1,10 @@
+__pycache__/
+.pytest_cache/
+node_modules/
+*.pyc
+
+# local SQLite database and captures
+data/*.db
+data/*.db-journal
+*.pcapng
+.venv/

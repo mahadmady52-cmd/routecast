@@ -14,6 +14,8 @@ import heapq
 import math
 import random
 
+from packets import dv_size
+
 INF = 32  # "infinity": any route this costly is unreachable (RIP uses 16; 32 leaves room for weighted links)
 DV_MODES = ("none", "split", "poison")  # no split horizon / split horizon / poison reverse
 
@@ -24,6 +26,8 @@ DV_MODES = ("none", "split", "poison")  # no split horizon / split horizon / poi
 def build_adj(topology: dict) -> dict[str, dict[str, int]]:
     """Adjacency map {node: {neighbor: cost}}. Validates the topology."""
     nodes = list(topology.get("nodes", []))
+    if any(not isinstance(n, str) or not n for n in nodes):
+        raise ValueError("Router names must be non-empty strings")
     if len(set(nodes)) != len(nodes):
         raise ValueError("Duplicate node names")
     adj: dict[str, dict[str, int]] = {n: {} for n in nodes}
@@ -229,7 +233,9 @@ def dv_run(topology: dict, mode: str = "none", tables: dict | None = None,
 
     rounds = [{"round": 0, "tables": copy.deepcopy(tables), "changes": []}]
     converged = False
+    sent_bytes = 0
     for r in range(1, max_rounds + 1):
+        sent_bytes += _round_bytes(adj, tables, mode)
         tables, changes = dv_round(adj, tables, mode)
         rounds.append({"round": r, "tables": copy.deepcopy(tables), "changes": changes})
         if not changes:
@@ -245,10 +251,24 @@ def dv_run(topology: dict, mode: str = "none", tables: dict | None = None,
         "total_rounds": len(rounds) - 1,
         "total_updates": sum(len(x["changes"]) for x in rounds),
         "messages": 2 * edges * (len(rounds) - 1),
+        "bytes": sent_bytes,
         "max_finite_cost_seen": _max_finite(rounds),
         "rounds": rounds,
         "final_tables": tables,
     }
+
+
+def _round_bytes(adj, tables, mode) -> int:
+    """Bytes on the wire for one round: every router sends one DV_UPDATE to each neighbour.
+
+    Split horizon omits entries, so it also makes updates smaller.
+    """
+    total = 0
+    for v in adj:
+        for n in adj[v]:
+            entries = sum(1 for d in tables[v] if _advertised(tables, v, n, d, mode) is not None)
+            total += dv_size(entries)
+    return total
 
 
 def _reconcile_tables(adj, tables):

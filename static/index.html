@@ -3,23 +3,27 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ROUTECAST — Routing Algorithm Simulator</title>
+<title>ROUTECAST - Routing Algorithm Simulator</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%232dd4bf' stroke-width='4'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%232dd4bf'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="logo">◉</span> ROUTECAST <small>routing algorithm simulator &amp; visualizer</small></div>
+  <div class="brand"><span class="logo">◉</span> ROUTECAST <small>routing algorithm simulator, emulator &amp; visualizer</small></div>
   <nav class="tabs" role="tablist">
-    <button class="tab active" data-mode="dijkstra" role="tab">Link-state · Dijkstra</button>
+    <button class="tab active" data-mode="dijkstra" role="tab">Dijkstra</button>
     <button class="tab" data-mode="dv" role="tab">Distance vector</button>
+    <button class="tab" data-mode="ls" role="tab">Link-state flooding</button>
     <button class="tab" data-mode="lab" role="tab">Failure lab</button>
+    <button class="tab" data-mode="live" role="tab">Live network <span class="badge" id="liveBadge" hidden>●</span></button>
     <button class="tab" data-mode="exp" role="tab">Experiments</button>
+    <button class="tab" data-mode="lib" role="tab">Library</button>
   </nav>
 </header>
 
 <main class="layout">
   <aside class="panel left">
-    <section>
+    <section id="topoSection">
       <h2>Topology</h2>
       <label class="field">Sample
         <select id="sample"></select>
@@ -41,12 +45,13 @@
         <label class="inline">Max cost <input id="genC" type="number" min="1" max="31" value="5"></label>
       </div>
       <button id="genBtn">Generate</button>
-      <p class="hint" id="editHint">Drag routers to arrange them. Select a link to edit its cost; costs must be whole numbers below the infinity value (<span id="infTxt">32</span>), which means unreachable.</p>
+      <p class="hint" id="editHint">Drag routers to arrange them. Select a link to edit its cost; costs must be whole numbers below the infinity value (<span id="infTxt">32</span>), which means unreachable. Real ISP networks are in the <b>Library</b> tab.</p>
     </section>
 
     <section id="ctl-dijkstra" class="ctl">
       <h2>Dijkstra</h2>
-      <label class="field">Source router <select id="djSource"></select></label>
+      <label class="field">Source router <select id="djSource" class="sel-node"></select></label>
+      <label class="check"><input type="checkbox" id="djQuiz"> Quiz me: predict each step</label>
       <button id="djRun" class="primary">Run Dijkstra</button>
     </section>
 
@@ -59,7 +64,25 @@
           <option value="poison">Poison reverse</option>
         </select>
       </label>
+      <label class="check"><input type="checkbox" id="dvQuiz"> Quiz me: predict the next round</label>
       <button id="dvRun" class="primary">Run until converged</button>
+    </section>
+
+    <section id="ctl-ls" class="ctl" hidden>
+      <h2>Link-state flooding</h2>
+      <label class="field">Scenario
+        <select id="lsType">
+          <option value="cold">Cold start (every router floods its LSA)</option>
+          <option value="remove_edge">Fail a link</option>
+          <option value="set_cost">Change a link's cost</option>
+          <option value="remove_node">Fail a router</option>
+        </select>
+      </label>
+      <label class="field" id="lsEdgeWrap" hidden>Link <select id="lsEdge" class="sel-edge"></select></label>
+      <label class="field" id="lsNodeWrap" hidden>Router <select id="lsNode" class="sel-node"></select></label>
+      <label class="field" id="lsCostWrap" hidden>New cost <input id="lsCost" type="number" min="1" max="31" value="10"></label>
+      <button id="lsRun" class="primary">Flood LSAs</button>
+      <p class="hint">Each tick is one link traversal, the same unit as a distance-vector round. Moving dots are LSAs; their colour shows whose LSA it is.</p>
     </section>
 
     <section id="ctl-lab" class="ctl" hidden>
@@ -71,24 +94,84 @@
           <option value="remove_node">Fail a router</option>
         </select>
       </label>
-      <label class="field" id="labEdgeWrap">Link <select id="labEdge"></select></label>
-      <label class="field" id="labNodeWrap" hidden>Router <select id="labNode"></select></label>
+      <label class="field" id="labEdgeWrap">Link <select id="labEdge" class="sel-edge"></select></label>
+      <label class="field" id="labNodeWrap" hidden>Router <select id="labNode" class="sel-node"></select></label>
       <label class="field" id="labCostWrap" hidden>New cost <input id="labCost" type="number" min="1" max="31" value="10"></label>
       <label class="field">Animate with
         <select id="labMode">
-          <option value="none">No loop prevention</option>
-          <option value="split">Split horizon</option>
-          <option value="poison">Poison reverse</option>
+          <option value="none">DV: no loop prevention</option>
+          <option value="split">DV: split horizon</option>
+          <option value="poison">DV: poison reverse</option>
+          <option value="ls">Link-state (OSPF-style)</option>
         </select>
       </label>
       <button id="labRun" class="primary">Simulate event</button>
     </section>
 
+    <section id="ctl-live" class="ctl" hidden>
+      <h2>Live network (real UDP)</h2>
+      <label class="field">Protocol
+        <select id="liveProto">
+          <option value="dv">Distance vector (RIP-style)</option>
+          <option value="ls">Link-state (OSPF-style)</option>
+        </select>
+      </label>
+      <label class="field" id="liveModeWrap">Loop prevention
+        <select id="liveMode">
+          <option value="poison">Poison reverse</option>
+          <option value="split">Split horizon</option>
+          <option value="none">None</option>
+        </select>
+      </label>
+      <label class="field">Timer speed
+        <select id="liveSpeed">
+          <option value="1">1x (DV update 2 s, timeout 7 s)</option>
+          <option value="2" selected>2x</option>
+          <option value="4">4x</option>
+        </select>
+      </label>
+      <div class="btnrow">
+        <button id="liveStart" class="primary">Start live network</button>
+        <button id="liveStop" class="danger wide" hidden>Stop</button>
+      </div>
+      <div id="liveControls" hidden>
+        <h2>Break things</h2>
+        <label class="field">Link <select id="liveEdge" class="sel-edge"></select></label>
+        <div class="btnrow">
+          <button data-link="cut" title="Both ends notice at once (carrier loss)">Cut</button>
+          <button data-link="silent" title="Packets vanish; only timers notice">Fail silently</button>
+          <button data-link="up">Restore</button>
+        </div>
+        <div class="btnrow">
+          <label class="inline">Cost <input id="liveCost" type="number" min="1" max="31" value="5"></label>
+          <label class="inline">Loss % <input id="liveLoss" type="number" min="0" max="100" value="0"></label>
+          <label class="inline">Delay ms <input id="liveDelay" type="number" min="0" max="5000" value="0"></label>
+        </div>
+        <div class="btnrow"><button id="liveSetCost">Set cost</button><button id="liveSetQuality">Apply loss / delay</button></div>
+        <label class="field">Router <select id="liveNode" class="sel-node"></select></label>
+        <div class="btnrow"><button id="liveKill" class="danger">Crash router</button><button id="liveRevive">Restart router</button></div>
+        <h2>Send a data packet</h2>
+        <div class="btnrow">
+          <select id="livePingFrom" class="sel-node"></select><span>→</span><select id="livePingTo" class="sel-node"></select>
+          <button id="livePing">Send</button>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="liveHello"> Show HELLO / ACK packets</label>
+      <button id="liveConfig">Download multi-machine config</button>
+      <p class="hint" id="liveHint">Every router is a real UDP socket on 127.0.0.1. Capture them in Wireshark on the loopback adapter; the ROUTECAST dissector decodes every packet.</p>
+    </section>
+
     <section id="ctl-exp" class="ctl" hidden>
       <h2>Experiments</h2>
+      <label class="field">Experiment
+        <select id="expKind">
+          <option value="protocols">Link-state vs distance-vector</option>
+          <option value="scaling">Distance-vector scaling</option>
+        </select>
+      </label>
       <label class="field">Network sizes (routers, comma-separated)
         <input id="expSizes" type="text" value="4, 8, 12, 16, 20, 30"></label>
-      <label class="field">Random networks per size <input id="expTrials" type="number" min="1" max="20" value="10"></label>
+      <label class="field">Random networks per size <input id="expTrials" type="number" min="1" max="20" value="8"></label>
       <label class="field">Max link cost <input id="expCost" type="number" min="1" max="5" value="3"></label>
       <label class="field">Link that fails
         <select id="expFail">
@@ -96,7 +179,12 @@
           <option value="bridge">One that splits the network</option>
         </select></label>
       <button id="expRun" class="primary">Run experiment</button>
-      <p class="hint">Each trial builds a random connected network, lets distance-vector converge, breaks one link, and counts the rounds needed to recover. Takes a few seconds.</p>
+      <p class="hint">Each trial builds a random connected network, lets it converge, breaks one link and measures the recovery. Results are saved in the Library's run history.</p>
+    </section>
+
+    <section id="ctl-lib" class="ctl" hidden>
+      <h2>Library</h2>
+      <p class="hint">Saved topologies and run history are stored in a local SQLite database (data/routecast.db). The Internet Topology Zoo networks are real ISP and research backbones.</p>
     </section>
 
     <p class="error" id="error" role="alert" hidden></p>
@@ -104,14 +192,51 @@
 
   <section class="stage">
     <div id="graph" aria-label="Network topology"></div>
-    <div id="expPanel" hidden>
-      <h2>Rounds to converge vs network size</h2>
-      <svg id="expChart" viewBox="0 0 640 300" role="img" aria-label="Average rounds versus number of routers"></svg>
-      <p class="narr" id="expTakeaway"></p>
-      <table id="expTable"><thead><tr>
-        <th>Routers</th><th>Avg diameter (hops)</th><th>Initial rounds</th>
-        <th>Recovery: no prevention</th><th>Split horizon</th><th>Poison reverse</th><th>Count-to-∞ (none / split)</th>
-      </tr></thead><tbody></tbody></table>
+    <div id="expPanel" class="fullpanel" hidden>
+      <div id="expProtocols">
+        <h2>Link-state vs distance-vector after a link failure</h2>
+        <div class="charts" id="protoCharts"></div>
+        <p class="narr" id="protoTakeaway"></p>
+        <div class="btnrow"><button id="protoCsv" hidden>Download per-trial CSV</button></div>
+        <table id="protoTable"><thead></thead><tbody></tbody></table>
+      </div>
+      <div id="expScaling" hidden>
+        <h2>Rounds to converge vs network size</h2>
+        <svg id="expChart" viewBox="0 0 640 300" role="img" aria-label="Average rounds versus number of routers"></svg>
+        <p class="narr" id="expTakeaway"></p>
+        <table id="expTable"><thead><tr>
+          <th>Routers</th><th>Avg diameter (hops)</th><th>Initial rounds</th>
+          <th>Recovery: no prevention</th><th>Split horizon</th><th>Poison reverse</th><th>Count-to-∞ (none / split)</th>
+        </tr></thead><tbody></tbody></table>
+      </div>
+    </div>
+    <div id="libPanel" class="fullpanel" hidden>
+      <div class="cards">
+        <article class="card">
+          <h2>Saved topologies</h2>
+          <div class="btnrow"><input id="libName" type="text" placeholder="Name for the current topology" maxlength="80"><button id="libSave">Save current</button></div>
+          <ul class="list" id="libTopos"></ul>
+        </article>
+        <article class="card">
+          <h2>Internet Topology Zoo</h2>
+          <label class="field">Link costs
+            <select id="zooCost"><option value="distance">From real distance between cities</option><option value="hops">Every link costs 1 (hop count)</option></select>
+          </label>
+          <ul class="list" id="zooList"></ul>
+          <div class="btnrow"><button id="zooImport">Import a .gml file…</button><input type="file" id="zooFile" accept=".gml" hidden></div>
+          <p class="hint">Data: The Internet Topology Zoo, Knight et al., IEEE JSAC 2011 (CC BY 4.0).</p>
+        </article>
+      </div>
+      <article class="card wide">
+        <h2>Run history</h2>
+        <div class="btnrow">
+          <select id="histKind"><option value="">All runs</option><option value="dijkstra">Dijkstra</option><option value="dv">Distance vector</option><option value="ls">Link-state</option><option value="lab">Failure lab</option><option value="live">Live network</option><option value="experiment">LS vs DV experiments</option><option value="scaling">DV scaling</option><option value="quiz">Quiz scores</option></select>
+          <button id="histRefresh">Refresh</button>
+          <a class="button" id="histCsv" href="/api/runs.csv" download>Export CSV</a>
+          <button id="histClear" class="danger">Clear history</button>
+        </div>
+        <table id="histTable"><thead><tr><th>#</th><th>When</th><th>Kind</th><th>What</th><th>Routers</th><th>Result</th></tr></thead><tbody></tbody></table>
+      </article>
     </div>
     <div class="legend" id="legend"></div>
     <div class="stepper" id="stepper" hidden>
@@ -127,19 +252,44 @@
 
   <aside class="panel right">
     <section id="narration"><h2>What's happening</h2><p id="narrationText" class="narr">Build or pick a topology, then press run.</p></section>
+    <section id="quizBox" hidden>
+      <h2>Quiz <span id="quizScore" class="score"></span></h2>
+      <p id="quizQ" class="narr"></p>
+      <div id="quizA" class="quiz-answers"></div>
+      <p id="quizFeedback" class="narr"></p>
+      <div class="btnrow"><button id="quizSave">Save score</button></div>
+    </section>
+    <section id="liveStatus" hidden>
+      <h2>Live status</h2>
+      <p id="liveClock" class="live-clock"></p>
+      <table id="liveMeasure"><thead><tr><th>Event</th><th>Converged in</th></tr></thead><tbody></tbody></table>
+      <p id="liveTotals" class="hint"></p>
+    </section>
     <section id="tableWrap" hidden>
       <h2 id="tableTitle">Routing table</h2>
       <div class="btnrow" id="routerPick"></div>
       <table id="table"><thead></thead><tbody></tbody></table>
+    </section>
+    <section id="lsdbWrap" hidden>
+      <h2 id="lsdbTitle">Link-state database</h2>
+      <table id="lsdb"><thead><tr><th>LSA from</th><th>Seq</th><th>Status</th></tr></thead><tbody></tbody></table>
     </section>
     <section id="routeWrap" hidden>
       <label class="field">Trace route to <select id="routeDest"></select></label>
       <p id="routeOut" class="route"></p>
     </section>
     <section id="labResults" hidden>
-      <h2>Mode comparison</h2>
-      <table id="cmp"><thead><tr><th>Mode</th><th>Rounds</th><th>Updates</th><th>Count-to-∞</th><th>Correct</th></tr></thead><tbody></tbody></table>
+      <h2>Protocol comparison</h2>
+      <div class="scroll-x"><table id="cmp"><thead><tr><th>Protocol</th><th>Time</th><th>Msgs</th><th>Bytes</th><th>Lost</th></tr></thead><tbody></tbody></table></div>
       <p class="hint" id="lsNote"></p>
+      <h2>Send a packet during recovery</h2>
+      <div class="btnrow">
+        <select id="pktFrom"></select><span>→</span><select id="pktTo"></select>
+        <button id="pktSend">Send from this round</button>
+      </div>
+      <p id="pktOut" class="route"></p>
+      <h2>Packets lost per round</h2>
+      <svg id="lossChart" viewBox="0 0 320 150" role="img" aria-label="Packets lost per round for each protocol"></svg>
       <h2>Cost over time</h2>
       <div class="btnrow">
         <select id="chartFrom"></select><span>→</span><select id="chartTo"></select>
@@ -147,7 +297,7 @@
       <svg id="chart" viewBox="0 0 320 150" role="img" aria-label="Route cost over rounds"></svg>
     </section>
     <section id="logWrap" hidden>
-      <h2>Log</h2>
+      <h2 id="logTitle">Log</h2>
       <ol id="log" class="log"></ol>
     </section>
   </aside>
@@ -164,5 +314,12 @@
 
 <script src="vendor/vis-network.min.js"></script>
 <script src="app.js"></script>
+<script src="js/linkstate.js"></script>
+<script src="js/lab-forwarding.js"></script>
+<script src="js/live.js"></script>
+<script src="js/experiments.js"></script>
+<script src="js/library.js"></script>
+<script src="js/quiz.js"></script>
+<script>RC.start();</script>
 </body>
 </html>
