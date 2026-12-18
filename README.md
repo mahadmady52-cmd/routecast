@@ -14,6 +14,10 @@ It works at three levels:
    with RIP-style or OSPF-style timers. You can capture the traffic in **Wireshark** (custom
    dissector included) or run the routers as separate processes on **different laptops**.
 
+**Demo video:** [docs/ROUTECAST_demo.mp4](docs/ROUTECAST_demo.mp4) (2:11) ·
+**Report:** [docs/ROUTECAST_Project_Report.pdf](docs/ROUTECAST_Project_Report.pdf) ·
+**Team guide and presentation script:** [docs/TEAM_GUIDE.md](docs/TEAM_GUIDE.md)
+
 ## Run it
 
     pip install -r requirements.txt
@@ -128,7 +132,7 @@ measured numbers (regenerate them with `scripts/run_benchmarks.py`). Highlights:
     wireshark/          Lua dissector
     scripts/            benchmark runner
     tests/              pytest suite (simulators, storage, API, live UDP)
-    docs/               test plan and measured results
+    docs/               test plan, measured results, report, demo video and team guide
 
 ## Team
 
