@@ -118,7 +118,7 @@ class Router(threading.Thread):
         self.commands: queue.Queue = queue.Queue()
         self.stats = Stats()
         self.seq = 0
-        self._stop = threading.Event()
+        self._halt = threading.Event()
         self._delayed: list = []          # heap of (send_at, counter, bytes, link name, ptype)
         self._counter = 0
 
@@ -194,12 +194,12 @@ class Router(threading.Thread):
                       src=info.get("src"), dst=info.get("dst"), hops=info.get("hops", []))
 
     def stop(self):
-        self._stop.set()
+        self._halt.set()
 
     # ------------------------------------------------------------------ main loop
     def run(self):
         try:
-            while not self._stop.is_set():
+            while not self._halt.is_set():
                 try:
                     readable, _, _ = select.select([self.sock], [], [], 0.02)
                 except (OSError, ValueError):
