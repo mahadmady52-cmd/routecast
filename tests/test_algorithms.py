@@ -128,8 +128,8 @@ def test_random_topology_is_connected_valid_and_seeded():
         for seed in range(10):
             r = alg.random_topology(n, max_cost=4, seed=seed)
             t = r["topology"]
-            adj = alg.build_adj(t)                      # validates costs / duplicates
-            assert len(alg._bfs_reach(adj, t["nodes"][0])) == n
+            alg.build_adj(t)                            # validates costs / duplicates
+            assert nx.is_connected(to_nx(t))
             assert set(r["positions"]) == set(t["nodes"])
     assert alg.random_topology(8, seed=3) == alg.random_topology(8, seed=3)
 
@@ -173,3 +173,66 @@ def test_scaling_experiment_validates_input():
             assert False, kwargs
         except ValueError:
             pass
+
+
+def test_link_state_flooding_matches_dijkstra():
+    rng = random.Random(4)
+    for _ in range(100):
+        t = random_topology(rng, rng.randint(2, 9), max_cost=3)
+        truth = {n: alg.dijkstra(t, n)["dist"] for n in t["nodes"]}
+        run = alg.ls_run(t)
+        assert run["converged"] and alg._matches_truth(run["final_tables"], truth)
+        # flooding needs about one round per hop, plus one round where only duplicates arrive
+        assert run["total_rounds"] <= alg.hop_diameter(t) + 2
+        assert run["messages"] == sum(len(r["sends"]) for r in run["rounds"]) > 0
+
+
+def test_link_state_failure_recovers_without_count_to_infinity():
+    for name in ("line", "ring"):
+        s = alg.SAMPLES[name]
+        run = alg.ls_failure(s["topology"], s["suggested_change"])["after"]["run"]
+        assert run["converged"] and not run["count_to_infinity"]
+        assert run["rounds_to_converge"] <= 3
+    line = alg.ls_failure(alg.SAMPLES["line"]["topology"], alg.SAMPLES["line"]["suggested_change"])["after"]["run"]
+    assert line["final_tables"]["A"]["C"]["cost"] == alg.INF
+    ring = alg.SAMPLES["ring"]["topology"]
+    run = alg.ls_failure(ring, {"type": "remove_node", "node": "C"})["after"]["run"]
+    truth = {n: alg.dijkstra(alg.apply_change(ring, {"type": "remove_node", "node": "C"}), n)["dist"]
+             for n in "ABDE"}
+    assert alg._matches_truth(run["final_tables"], truth)
+
+
+def test_experiment_includes_real_link_state_row():
+    s = alg.SAMPLES["line"]
+    rows = {r["mode"]: r for r in alg.experiment(s["topology"], s["suggested_change"])["results"]}
+    assert set(rows) == {"none", "split", "poison", "ls"}
+    assert rows["ls"]["correct"] and rows["ls"]["rounds_to_converge"] < rows["none"]["rounds_to_converge"]
+
+
+def test_live_change_mid_run_still_converges_correctly():
+    t = alg.SAMPLES["classic"]["topology"]
+    change = {"type": "remove_edge", "source": "C", "target": "F"}
+    after_truth = {n: alg.dijkstra(alg.apply_change(t, change), n)["dist"] for n in t["nodes"]}
+    dv = alg.dv_run(t, "poison")
+    _, run = alg.dv_continue(t, change, dv["rounds"][1]["tables"], "poison")   # break it after round 1
+    assert run["converged"] and alg._matches_truth(run["final_tables"], after_truth)
+    ls = alg.ls_run(t)
+    _, run = alg.ls_continue(t, change, ls["rounds"][1])                         # mid-flood
+    assert run["converged"] and alg._matches_truth(run["final_tables"], after_truth)
+
+
+def test_topology_kinds_are_connected():
+    for kind in alg.TOPOLOGY_KINDS:
+        for n in (2, 3, 7, 16, 30):
+            t = alg.random_topology(n, kind=kind, seed=n)["topology"]
+            assert len(t["nodes"]) == n and nx.is_connected(to_nx(t))
+    grid = alg.random_topology(9, kind="grid", seed=1)["topology"]
+    assert len(grid["edges"]) == 12                                              # 3x3 mesh
+
+
+def test_network_stats():
+    line = alg.network_stats(alg.SAMPLES["line"]["topology"])
+    assert line["bridges"] == [["A", "B"], ["B", "C"]] and line["articulation_points"] == ["B"]
+    assert line["busiest_router"] == "B" and line["diameter_hops"] == 2
+    ring = alg.network_stats(alg.SAMPLES["ring"]["topology"])
+    assert ring["bridges"] == [] and ring["articulation_points"] == [] and ring["avg_degree"] == 2

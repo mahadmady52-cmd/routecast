@@ -57,6 +57,36 @@ def dv_failure():
                                   max_rounds=int(d.get("max_rounds", 60))))
 
 
+@app.post("/api/ls/run")
+def ls_run():
+    d = _body()
+    return jsonify(alg.ls_run(d["topology"]))
+
+
+@app.post("/api/ls/failure")
+def ls_failure():
+    d = _body()
+    return jsonify(alg.ls_failure(d["topology"], d["change"]))
+
+
+@app.post("/api/live")
+def live():
+    """Apply a change mid-simulation and carry on from that round's state."""
+    d = _body()
+    if d["algo"] == "dv":
+        after, run = alg.dv_continue(d["topology"], d["change"], d["state"]["tables"], d.get("mode", "none"))
+    elif d["algo"] == "ls":
+        after, run = alg.ls_continue(d["topology"], d["change"], d["state"])
+    else:
+        raise ValueError("algo must be 'dv' or 'ls'")
+    return jsonify({"topology": after, "run": run})
+
+
+@app.post("/api/stats")
+def stats():
+    return jsonify(alg.network_stats(_body()["topology"]))
+
+
 @app.post("/api/experiment")
 def experiment():
     d = _body()
@@ -66,7 +96,8 @@ def experiment():
 @app.post("/api/generate")
 def generate():
     d = _body()
-    return jsonify(alg.random_topology(int(d.get("n", 8)), d.get("extra"), int(d.get("max_cost", 5)), d.get("seed")))
+    return jsonify(alg.random_topology(int(d.get("n", 8)), d.get("extra"), int(d.get("max_cost", 5)), d.get("seed"),
+                                       d.get("kind", "random")))
 
 
 @app.post("/api/scaling")

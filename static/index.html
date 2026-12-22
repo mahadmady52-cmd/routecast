@@ -8,12 +8,12 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="logo">◉</span> ROUTECAST <small>routing algorithm simulator &amp; visualizer</small></div>
+  <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span> ROUTECAST <small>routing algorithm simulator &amp; visualizer</small></div>
   <nav class="tabs" role="tablist">
-    <button class="tab active" data-mode="dijkstra" role="tab">Link-state · Dijkstra</button>
-    <button class="tab" data-mode="dv" role="tab">Distance vector</button>
-    <button class="tab" data-mode="lab" role="tab">Failure lab</button>
-    <button class="tab" data-mode="exp" role="tab">Experiments</button>
+    <button class="tab active" data-mode="dijkstra" role="tab"><b>◈</b> Link state</button>
+    <button class="tab" data-mode="dv" role="tab"><b>⇄</b> Distance vector</button>
+    <button class="tab" data-mode="lab" role="tab"><b>⚡</b> Failure lab</button>
+    <button class="tab" data-mode="exp" role="tab"><b>↗</b> Experiments</button>
   </nav>
 </header>
 
@@ -36,6 +36,13 @@
         <input type="file" id="fileIn" accept="application/json,.json" hidden>
       </div>
       <h2>Random network</h2>
+      <label class="field">Shape
+        <select id="genKind">
+          <option value="random">Random mesh</option>
+          <option value="scale_free">Internet-like (hubs, scale-free)</option>
+          <option value="grid">Grid</option>
+        </select>
+      </label>
       <div class="btnrow">
         <label class="inline">Routers <input id="genN" type="number" min="2" max="30" value="8"></label>
         <label class="inline">Max cost <input id="genC" type="number" min="1" max="31" value="5"></label>
@@ -45,9 +52,13 @@
     </section>
 
     <section id="ctl-dijkstra" class="ctl">
-      <h2>Dijkstra</h2>
+      <h2>LSA flooding</h2>
+      <p class="hint">Every router floods its link-state advertisement (LSA) hop by hop, then runs Dijkstra on what it has learned.</p>
+      <button id="lsRun" class="primary">Flood LSAs</button>
+      <p class="hint live-hint">While it plays: <b>right-click</b> a link or router to fail it, <b>double-click</b> a link to change its cost.</p>
+      <h2>Dijkstra step by step</h2>
       <label class="field">Source router <select id="djSource"></select></label>
-      <button id="djRun" class="primary">Run Dijkstra</button>
+      <button id="djRun" class="primary alt">Run Dijkstra</button>
     </section>
 
     <section id="ctl-dv" class="ctl" hidden>
@@ -60,6 +71,7 @@
         </select>
       </label>
       <button id="dvRun" class="primary">Run until converged</button>
+      <p class="hint live-hint">While it plays: <b>right-click</b> a link or router to fail it, <b>double-click</b> a link to change its cost.</p>
     </section>
 
     <section id="ctl-lab" class="ctl" hidden>
@@ -79,8 +91,10 @@
           <option value="none">No loop prevention</option>
           <option value="split">Split horizon</option>
           <option value="poison">Poison reverse</option>
+          <option value="ls">Link state (LSA flooding)</option>
         </select>
       </label>
+      <label class="check"><input type="checkbox" id="labSide" checked> Side by side with link state</label>
       <button id="labRun" class="primary">Simulate event</button>
     </section>
 
@@ -103,7 +117,11 @@
   </aside>
 
   <section class="stage">
-    <div id="graph" aria-label="Network topology"></div>
+    <div class="graphs" id="graphs">
+      <div class="pane"><div id="graph" aria-label="Network topology"></div><div class="cap" id="cap1" hidden></div></div>
+      <div class="pane" id="pane2" hidden><div id="graph2" aria-label="Same network running link state"></div><div class="cap" id="cap2"></div></div>
+    </div>
+    <div class="hud" id="hud" hidden></div>
     <div id="expPanel" hidden>
       <h2>Rounds to converge vs network size</h2>
       <svg id="expChart" viewBox="0 0 640 300" role="img" aria-label="Average rounds versus number of routers"></svg>
@@ -126,6 +144,7 @@
   </section>
 
   <aside class="panel right">
+    <section id="statsWrap"><h2>Network</h2><div class="stats" id="stats"></div></section>
     <section id="narration"><h2>What's happening</h2><p id="narrationText" class="narr">Build or pick a topology, then press run.</p></section>
     <section id="tableWrap" hidden>
       <h2 id="tableTitle">Routing table</h2>
@@ -138,7 +157,7 @@
     </section>
     <section id="labResults" hidden>
       <h2>Mode comparison</h2>
-      <table id="cmp"><thead><tr><th>Mode</th><th>Rounds</th><th>Updates</th><th>Count-to-∞</th><th>Correct</th></tr></thead><tbody></tbody></table>
+      <table id="cmp"><thead><tr><th>Mode</th><th>Rounds</th><th>Updates</th><th>Messages</th><th>Count-to-∞</th><th>Correct</th></tr></thead><tbody></tbody></table>
       <p class="hint" id="lsNote"></p>
       <h2>Cost over time</h2>
       <div class="btnrow">
