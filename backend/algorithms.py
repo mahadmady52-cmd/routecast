@@ -1,11 +1,10 @@
-"""Routing algorithms for ROUTECAST.
+"""Routing algorithms for ROUTECAST. No Flask in here so it can be tested on its own.
 
-Everything here is pure Python (no Flask) so it can be unit-tested and reused.
-Topologies are plain dicts:
+A topology is a dict like:
 
     {"nodes": ["A", "B"], "edges": [{"source": "A", "target": "B", "cost": 4}]}
 
-Links are undirected. Costs are positive integers below INF; a route costing INF or more is unreachable.
+Links go both ways. Costs are whole numbers below INF. A cost of INF or more means unreachable.
 """
 from __future__ import annotations
 
@@ -16,15 +15,13 @@ import random
 
 import networkx as nx
 
-INF = 32  # "infinity": any route this costly is unreachable (RIP uses 16; 32 leaves room for weighted links)
-DV_MODES = ("none", "split", "poison")  # no split horizon / split horizon / poison reverse
+INF = 32  # anything this costly counts as unreachable (RIP uses 16)
+DV_MODES = ("none", "split", "poison")  # none, split horizon, poison reverse
 
 
-# --------------------------------------------------------------------------- #
-# Topology helpers
-# --------------------------------------------------------------------------- #
+# ---- Topology helpers ----
 def build_adj(topology: dict) -> dict[str, dict[str, int]]:
-    """Adjacency map {node: {neighbor: cost}}. Validates the topology."""
+    """Build {node: {neighbour: cost}} from a topology and check it is valid."""
     nodes = list(topology.get("nodes", []))
     if len(set(nodes)) != len(nodes):
         raise ValueError("Duplicate node names")
@@ -47,7 +44,7 @@ def build_adj(topology: dict) -> dict[str, dict[str, int]]:
 
 
 def to_nx(topology: dict) -> nx.Graph:
-    """NetworkX graph of a topology; the link cost is stored as `weight`."""
+    """Convert a topology to a NetworkX graph (cost is stored as weight)."""
     adj = build_adj(topology)
     g = nx.Graph()
     g.add_nodes_from(adj)
@@ -97,13 +94,11 @@ def apply_change(topology: dict, change: dict) -> dict:
     return t
 
 
-# --------------------------------------------------------------------------- #
-# Dijkstra (link-state)
-# --------------------------------------------------------------------------- #
+# ---- Dijkstra (link-state) ----
 def dijkstra(topology: dict, source: str) -> dict:
-    """Dijkstra from `source`, returning the final tree and a step-by-step trace.
+    """Dijkstra from source. Returns distances, paths and every step so the UI can replay it.
 
-    Ties are broken alphabetically so the output is deterministic.
+    Ties go alphabetically so the result is always the same.
     """
     adj = build_adj(topology)
     if source not in adj:
@@ -162,11 +157,9 @@ def _path_from_prev(prev, source, dest):
     return path[::-1]
 
 
-# --------------------------------------------------------------------------- #
-# Distance vector (Bellman-Ford, synchronous rounds)
-# --------------------------------------------------------------------------- #
+# ---- Distance vector (Bellman-Ford, synchronous rounds) ----
 def dv_init(topology: dict) -> dict:
-    """Round-0 tables: each router knows itself (0) and its direct neighbours."""
+    """Round 0 tables: each router only knows itself and its neighbours."""
     adj = build_adj(topology)
     nodes = list(adj)
     tables = {}
@@ -183,7 +176,7 @@ def dv_init(topology: dict) -> dict:
 
 
 def _advertised(tables, sender, receiver, dest, mode):
-    """Cost `sender` tells `receiver` for `dest`, honouring split horizon / poison reverse."""
+    """Cost that sender advertises to receiver for dest (handles split horizon and poison reverse)."""
     entry = tables[sender].get(dest, {"cost": INF, "next_hop": None})
     cost = entry["cost"]
     if mode in ("split", "poison") and entry["next_hop"] == receiver and dest != receiver:
@@ -192,7 +185,7 @@ def _advertised(tables, sender, receiver, dest, mode):
 
 
 def dv_round(adj, tables, mode="none") -> tuple[dict, list]:
-    """One synchronous exchange. Every router reads its neighbours' *old* tables."""
+    """One round of DV. Every router uses its neighbours' tables from the previous round."""
     if mode not in DV_MODES:
         raise ValueError(f"mode must be one of {DV_MODES}")
     nodes = list(adj)
@@ -206,7 +199,7 @@ def dv_round(adj, tables, mode="none") -> tuple[dict, list]:
                 new[v][d] = {"cost": 0, "next_hop": v}
                 continue
             best_cost, best_nh = INF, None
-            # Prefer keeping the current next hop on ties (avoids pointless flapping).
+            # on a tie keep the current next hop so the route doesn't keep switching
             candidates = sorted(adj[v], key=lambda n: (n != old["next_hop"], n))
             for n in candidates:
                 adv = _advertised(tables, n, v, d, mode) if n in tables else INF
@@ -229,10 +222,10 @@ def dv_round(adj, tables, mode="none") -> tuple[dict, list]:
 
 def dv_run(topology: dict, mode: str = "none", tables: dict | None = None,
            max_rounds: int = 60) -> dict:
-    """Run DV until no table changes (or max_rounds).
+    """Run DV until nothing changes or max_rounds is reached.
 
-    Pass `tables` to continue from an earlier converged state (used for failure recovery).
-    Returns every round's snapshot so the UI can step through it.
+    If tables is given, carry on from those (used after a failure).
+    Every round is saved so the UI can step through it.
     """
     adj = build_adj(topology)
     if tables is None:
@@ -265,7 +258,7 @@ def dv_run(topology: dict, mode: str = "none", tables: dict | None = None,
 
 
 def _reconcile_tables(adj, tables):
-    """Keep old routing state for surviving routers; drop routers that no longer exist."""
+    """Keep the old tables for routers that still exist and drop the rest."""
     nodes = list(adj)
     out = {}
     for n in nodes:
@@ -287,7 +280,7 @@ def _max_finite(rounds):
 
 
 def trace_path(tables, src, dst):
-    """Follow next hops from src to dst. Reports loops and black holes."""
+    """Follow next hops from src to dst and report if it loops or hits a dead end."""
     path, seen = [src], {src}
     cur = src
     while cur != dst:
@@ -302,34 +295,32 @@ def trace_path(tables, src, dst):
     return {"path": path, "status": "ok"}
 
 
-# --------------------------------------------------------------------------- #
-# Link state (LSA flooding, then Dijkstra on every router)
-# --------------------------------------------------------------------------- #
-# Each router keeps a link-state database (LSDB): {origin: {"seq": n, "links": {neighbour: cost}}}.
-# A router floods its own LSA; every router passes a *newer* LSA to all its other neighbours,
-# one hop per round, and reruns Dijkstra whenever its LSDB changes.
+# ---- Link state (LSA flooding, then Dijkstra on every router) ----
+# Each router has an LSDB: {origin: {"seq": n, "links": {neighbour: cost}}}.
+# LSAs are flooded one hop per round. A router only passes on an LSA if it is newer than the
+# one it has, and reruns Dijkstra when its LSDB changes.
 
 def _own_lsa(adj, router, seq):
     return {"seq": seq, "links": dict(adj[router])}
 
 
 def _lsdb_topology(lsdb: dict, nodes: list) -> dict:
-    """The network as one router believes it to be.
+    """Build the map one router has from its LSDB.
 
-    A link counts only if both ends advertise it (OSPF's two-way check), so a dead router's
-    stale LSA stops mattering once its neighbours' new LSAs arrive.
+    A link is only used if both ends list it (like OSPF's two-way check), so an old LSA from
+    a dead router stops mattering once its neighbours send new ones.
     """
     edges = []
     for a, lsa in lsdb.items():
         for b, cost in lsa["links"].items():
             back = lsdb.get(b, {}).get("links", {}).get(a)
             if a < b and back is not None:
-                edges.append({"source": a, "target": b, "cost": max(cost, back)})  # ends can disagree mid-flood
+                edges.append({"source": a, "target": b, "cost": max(cost, back)})  # the two ends can disagree while flooding
     return {"nodes": sorted(set(nodes) | set(lsdb)), "edges": edges}
 
 
 def _ls_table(lsdb: dict, router: str, nodes: list) -> dict:
-    """Routing table `router` gets by running Dijkstra on its own LSDB."""
+    """Routing table for router, from running Dijkstra on its own LSDB."""
     res = dijkstra(_lsdb_topology(lsdb, nodes), router)
     table = {}
     for d in nodes:
@@ -355,11 +346,11 @@ def _table_changes(old: dict, new: dict) -> list:
 
 
 def _ls_simulate(adj: dict, lsdbs: dict, fresh: dict, max_rounds: int = 60) -> dict:
-    """Flood until no router has a new LSA to pass on.
+    """Keep flooding until no router has a new LSA to send.
 
-    fresh = {router: {origin: received_from}}: LSAs a router installed last round and must forward
-    (received_from is None for the router's own LSA). Returns the same shape as dv_run, plus
-    per-round `sends`, `lsdbs` and `fresh` so the UI can animate the flood and resume from any round.
+    fresh[router] = {origin: who it came from} for LSAs the router got last round and still
+    has to forward (None for its own LSA). Returns the same kind of result as dv_run, plus the
+    sends, lsdbs and fresh for each round so the UI can animate it.
     """
     nodes = list(adj)
     tables = {v: _ls_table(lsdbs[v], v, nodes) for v in nodes}
@@ -374,7 +365,7 @@ def _ls_simulate(adj: dict, lsdbs: dict, fresh: dict, max_rounds: int = 60) -> d
         if not any(fresh.values()):
             converged = True
             break
-        # Collect every transmission first so all routers act on last round's state (synchronous).
+        # work out all the sends first so every router uses last round's state
         outgoing = [(u, v, origin, copy.deepcopy(lsdbs[u][origin]))
                     for u in sorted(fresh) for origin, came_from in sorted(fresh[u].items())
                     for v in sorted(adj[u]) if v != came_from]
@@ -408,7 +399,7 @@ def _ls_simulate(adj: dict, lsdbs: dict, fresh: dict, max_rounds: int = 60) -> d
 
 
 def ls_run(topology: dict, max_rounds: int = 60) -> dict:
-    """Cold start: each router knows only its own links and floods its own LSA."""
+    """Start: each router only knows its own links and floods its own LSA."""
     adj = build_adj(topology)
     lsdbs = {v: {v: _own_lsa(adj, v, 1)} for v in adj}
     fresh = {v: {v: None} for v in adj}
@@ -416,9 +407,9 @@ def ls_run(topology: dict, max_rounds: int = 60) -> dict:
 
 
 def ls_continue(topology: dict, change: dict, state: dict, max_rounds: int = 60) -> tuple[dict, dict]:
-    """Apply `change` on top of a round snapshot ({"lsdbs", "fresh"}) and keep flooding.
+    """Apply change to a saved round and keep flooding.
 
-    Routers whose own links changed notice at once and originate a new LSA with seq + 1.
+    Routers whose links changed make a new LSA with seq + 1 straight away.
     """
     old_adj = build_adj(topology)
     after_topology = apply_change(topology, change)
@@ -433,7 +424,7 @@ def ls_continue(topology: dict, change: dict, state: dict, max_rounds: int = 60)
 
 
 def ls_failure(topology: dict, change: dict, max_rounds: int = 60) -> dict:
-    """Flood to convergence, apply `change`, then watch the new LSAs spread."""
+    """Flood until converged, apply change, then flood the new LSAs."""
     before = ls_run(topology, max_rounds)
     after_topology, after = ls_continue(topology, change, before["rounds"][-1], max_rounds)
     return {
@@ -444,12 +435,10 @@ def ls_failure(topology: dict, change: dict, max_rounds: int = 60) -> dict:
     }
 
 
-# --------------------------------------------------------------------------- #
-# Failure-recovery experiments
-# --------------------------------------------------------------------------- #
+# ---- Failure-recovery experiments ----
 def dv_continue(topology: dict, change: dict, tables: dict, mode: str = "none",
                 max_rounds: int = 60) -> tuple[dict, dict]:
-    """Apply `change` while routers hold `tables`, then keep running DV from there."""
+    """Apply change and keep running DV from the current tables."""
     after_topology = apply_change(topology, change)
     run = dv_run(after_topology, mode, tables=tables, max_rounds=max_rounds)
     run["count_to_infinity"] = _count_to_infinity(run)
@@ -457,7 +446,7 @@ def dv_continue(topology: dict, change: dict, tables: dict, mode: str = "none",
 
 
 def dv_failure(topology: dict, change: dict, mode: str = "none", max_rounds: int = 60) -> dict:
-    """Converge, apply `change`, then watch DV re-converge from the old tables."""
+    """Converge, apply change, then run DV again from the old tables."""
     before = dv_run(topology, mode, max_rounds=max_rounds)
     after_topology, after = dv_continue(topology, change, before["final_tables"], mode, max_rounds)
     return {
@@ -469,10 +458,10 @@ def dv_failure(topology: dict, change: dict, mode: str = "none", max_rounds: int
 
 
 def _count_to_infinity(run) -> bool:
-    """True if some route's cost keeps climbing across 3+ changes without ever dropping.
+    """True if some route's cost goes up over 3+ changes without ever going down.
 
-    The classic symptom alternates between routers (A's cost rises, then B's, ...), so a
-    single entry typically rises every *other* round; unchanged rounds are skipped.
+    The cost usually goes up every other round (A, then B, then A...) so rounds with no
+    change are skipped.
     """
     history: dict[tuple, list[int]] = {}
     for r in run["rounds"]:
@@ -490,7 +479,7 @@ def _count_to_infinity(run) -> bool:
 
 
 def experiment(topology: dict, change: dict, max_rounds: int = 60) -> dict:
-    """Compare all DV modes and link-state flooding on the same failure."""
+    """Run all DV modes and link state on the same failure and compare them."""
     results = []
     after_topology = apply_change(topology, change)
     truth = {n: dijkstra(after_topology, n)["dist"] for n in build_adj(after_topology)}
@@ -520,9 +509,7 @@ def _matches_truth(tables, truth) -> bool:
     return True
 
 
-# --------------------------------------------------------------------------- #
-# Random topologies and scaling experiments
-# --------------------------------------------------------------------------- #
+# ---- Random topologies and scaling experiments ----
 MAX_ROUTERS = 30
 
 
@@ -534,7 +521,7 @@ TOPOLOGY_KINDS = ("random", "scale_free", "grid")
 
 
 def _grid_graph(n: int) -> tuple[nx.Graph, list]:
-    """First n cells of a near-square grid, row by row (so the last row stays attached)."""
+    """First n cells of a roughly square grid, filled row by row."""
     cols = math.ceil(math.sqrt(n))
     grid = nx.grid_2d_graph(math.ceil(n / cols), cols)
     cells = sorted(grid)[:n]
@@ -543,11 +530,11 @@ def _grid_graph(n: int) -> tuple[nx.Graph, list]:
 
 def random_topology(n: int, extra_edges: int | None = None, max_cost: int = 5,
                     seed: int | None = None, kind: str = "random") -> dict:
-    """Random *connected* topology with x/y positions so the UI can draw it straight away.
+    """Random connected topology, with positions so the UI can draw it.
 
-    kind = "random":     a random spanning tree plus `extra_edges` more links
-           "scale_free": Barabasi-Albert graph (a few well-connected hubs, like the internet)
-           "grid":       a mesh where every router links to its 2-4 grid neighbours
+    kind = "random":     random spanning tree plus extra_edges more links
+           "scale_free": Barabasi-Albert graph (a few big hubs, like the internet)
+           "grid":       each router links to its grid neighbours
     """
     if not isinstance(n, int) or not 2 <= n <= MAX_ROUTERS:
         raise ValueError(f"Number of routers must be between 2 and {MAX_ROUTERS}")
@@ -598,19 +585,19 @@ def _hop_diameter(g: nx.Graph) -> int:
 
 
 def hop_diameter(topology: dict) -> int:
-    """Longest shortest path measured in hops (ignores link costs); per component if split."""
+    """Longest shortest path in hops, ignoring costs (per component if the graph is split)."""
     return _hop_diameter(to_nx(topology))
 
 
 def _failure_candidates(topology: dict, kind: str) -> list[dict]:
-    """Links whose failure keeps the network connected ('redundant') or splits it ('bridge')."""
+    """Links that can fail without splitting the network ('redundant') or that split it ('bridge')."""
     bridges = {frozenset(b) for b in nx.bridges(to_nx(topology))}
     return [e for e in topology["edges"]
             if (frozenset((e["source"], e["target"])) in bridges) == (kind == "bridge")]
 
 
 def network_stats(topology: dict) -> dict:
-    """Graph metrics (NetworkX) that predict how routing will behave on this network."""
+    """Some NetworkX stats for the network (bridges, diameter, busiest router etc.)."""
     g = to_nx(topology)
     n = g.number_of_nodes()
     if n == 0:
@@ -632,10 +619,10 @@ def network_stats(topology: dict) -> dict:
 
 def scaling_experiment(sizes: list[int], trials: int = 10, failure: str = "redundant",
                        max_cost: int = 3, seed: int = 1) -> dict:
-    """How do convergence and failure recovery change as the network grows?
+    """Measure how convergence and recovery change as the network gets bigger.
 
-    For each size: build `trials` random connected networks, converge distance-vector,
-    break one link, and measure rounds to re-converge in each loop-prevention mode.
+    For each size, build some random networks, let DV converge, break one link and count
+    the rounds to recover in each mode.
     """
     if failure not in ("redundant", "bridge"):
         raise ValueError("failure must be 'redundant' or 'bridge'")
@@ -681,9 +668,7 @@ def scaling_experiment(sizes: list[int], trials: int = 10, failure: str = "redun
     return {"failure": failure, "trials": trials, "max_cost": max_cost, "rows": rows}
 
 
-# --------------------------------------------------------------------------- #
-# Sample topologies
-# --------------------------------------------------------------------------- #
+# ---- Sample topologies ----
 SAMPLES = {
     "classic": {
         "name": "Classic 6-router network",

@@ -1,4 +1,4 @@
-"""ROUTECAST Flask API + static file server.  Run:  python backend/app.py"""
+"""Flask API for ROUTECAST. Also serves the front end. Run with: python backend/app.py"""
 import os
 import sys
 
