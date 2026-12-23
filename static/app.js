@@ -893,6 +893,14 @@
       S.edges.remove(es.filter((id) => S.edges.get(id)));
       invalidate(true);
     }));
+    $('clearAll').addEventListener('click', () => {
+      if (S.nodes.length && !confirm('Remove every router and link?')) return;
+      S.nodes.clear(); S.edges.clear();
+      setAddEdgeButton(false);
+      invalidate(true);
+      $('sample').selectedIndex = -1;   // so picking any sample afterwards reloads it
+      $('narrationText').innerHTML = 'Empty network. Use <b>+ Router</b> and <b>+ Link</b> to build one, or pick a sample.';
+    });
     S.net.on('doubleClick', (p) => {
       if (!p.edges.length || p.nodes.length) return;
       if (!liveState()) { S.net.selectEdges([p.edges[0]]); $('editSel').click(); return; }
