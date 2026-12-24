@@ -1,0 +1,12 @@
+# One-click deploy on Render's free plan (see "Deploy" in README.md).
+services:
+  - type: web
+    name: routecast
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # The scaling experiment can take ~30 s on the free CPU, so allow a long request timeout.
+    startCommand: gunicorn --chdir backend app:app --workers 2 --timeout 120 --bind 0.0.0.0:$PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8

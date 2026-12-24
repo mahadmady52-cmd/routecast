@@ -27,6 +27,12 @@ python -m pytest -q tests
 
 There are 21 tests. Most of them compare our Dijkstra / DV / link state results with NetworkX.
 
+## Deploy
+
+The repo has a `render.yaml`, so it deploys on Render's free plan: in Render choose New > Blueprint, pick this
+repo, and press Apply. It runs `gunicorn` from `backend/`. Free services sleep after 15 minutes without visitors,
+so the first visit after that takes about a minute to wake up.
+
 ## Using it
 
 Left panel: choose a sample network or make your own. + Router and + Link add things, Edit cost
